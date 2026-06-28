@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Beplus Performance Booster
  * Description: Smart caching, JS/CSS minification, lazy loading, and site cleanup in one lightweight plugin — frontend performance without touching the admin.
- * Version: 1.0.0 
+ * Version: 1.0.1
  * Author:      Minh BePlus
  * Author URI:  https://beplusthemes.com/
  * License:     GPLv2 or later
@@ -22,7 +22,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 // CONSTANTS
 // ---------------------------------------------------------------------------
 
-define( 'BEPLUSPB_VERSION',     '1.0.0' );
+define( 'BEPLUSPB_VERSION',     '1.0.1' );
 define( 'BEPLUSPB_PLUGIN_DIR',  plugin_dir_path( __FILE__ ) );
 define( 'BEPLUSPB_PLUGIN_URL',  plugin_dir_url( __FILE__ ) );
 define( 'BEPLUSPB_OPTIONS_KEY', 'bepluspb_settings' );
@@ -63,6 +63,8 @@ function bepluspb_default_options() {
 	return array(
 		// --- JavaScript Optimization ---
 		'js_delay'               => 0,
+		'js_delay_mode'          => 'simple',   // 'simple' or 'advanced'
+		'js_delay_rdelay'        => 0,           // ms to wait after above-fold images load (advanced mode)
 		'js_defer'               => 0,
 		'js_exclude'             => '',
 
@@ -257,6 +259,7 @@ function bepluspb_boot_frontend() {
 	}
 
 	BEPLUSPB_Minify::init( $opts );
+	BEPLUSPB_JS::init( $opts );
 
 	if ( is_user_logged_in() && current_user_can( 'manage_options' ) ) {
 		return;
@@ -264,7 +267,6 @@ function bepluspb_boot_frontend() {
 
 	BEPLUSPB_Cleanup::init( $opts );
 	BEPLUSPB_CSS::init( $opts );
-	BEPLUSPB_JS::init( $opts );
 	BEPLUSPB_Images::init( $opts );
 	BEPLUSPB_HTML::init( $opts );
 }
