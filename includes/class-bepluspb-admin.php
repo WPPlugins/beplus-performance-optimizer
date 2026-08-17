@@ -52,13 +52,20 @@ class BEPLUSPB_Admin {
 		add_action( 'admin_post_bepluspb_clear_cache', array( __CLASS__, 'handle_clear_cache' ) );
 
 		// POST handler for quick-enable buttons on the Dashboard tab.
-		add_action( 'admin_post_bepluspb_quick_enable', array( __CLASS__, 'handle_quick_enable' ) );
+		add_action( 'admin_post_bepluspb_quick_enable',            array( __CLASS__, 'handle_quick_enable' ) );
+		add_action( 'admin_post_bepluspb_enable_all_recommended',  array( __CLASS__, 'handle_enable_all_recommended' ) );
 
 		// AJAX handler for the master cache on/off toggle on the Dashboard tab.
 		add_action( 'wp_ajax_bepluspb_toggle_cache', array( __CLASS__, 'handle_ajax_toggle_cache' ) );
 
+		// Object Cache AJAX handlers.
+		add_action( 'wp_ajax_bepluspb_test_oc_connection', array( __CLASS__, 'handle_ajax_test_oc' ) );
+		add_action( 'wp_ajax_bepluspb_install_oc_dropin',  array( __CLASS__, 'handle_ajax_install_oc' ) );
+		add_action( 'wp_ajax_bepluspb_remove_oc_dropin',   array( __CLASS__, 'handle_ajax_remove_oc' ) );
+
 		// Admin notice shown after a successful cache clear.
 		add_action( 'admin_notices', array( __CLASS__, 'maybe_show_cleared_notice' ) );
+
 	}
 
 	// =========================================================================
@@ -100,9 +107,15 @@ class BEPLUSPB_Admin {
 				array(
 					'ajaxUrl'        => admin_url( 'admin-ajax.php' ),
 					'toggleNonce'    => wp_create_nonce( 'bepluspb_toggle_cache' ),
+					'testOcNonce'    => wp_create_nonce( 'bepluspb_test_oc' ),
+					'installOcNonce' => wp_create_nonce( 'bepluspb_install_oc_dropin' ),
+					'removeOcNonce'  => wp_create_nonce( 'bepluspb_remove_oc_dropin' ),
 					'labelEnabled'   => __( 'Enabled', 'beplus-performance-booster' ),
 					'labelDisabled'  => __( 'Disabled', 'beplus-performance-booster' ),
 					'noticeDisabled' => __( 'All performance optimizations are currently disabled. Your site is running without any caching, minification, lazy loading, or cleanup features.', 'beplus-performance-booster' ),
+					'testingOc'      => __( 'Testing…', 'beplus-performance-booster' ),
+					'installingOc'   => __( 'Installing…', 'beplus-performance-booster' ),
+					'removingOc'     => __( 'Removing…', 'beplus-performance-booster' ),
 				)
 			);
 		}
@@ -264,6 +277,27 @@ class BEPLUSPB_Admin {
 			? sanitize_text_field( $input['lazy_exclude_filename'] )
 			: '';
 
+		// ---- Object Cache settings. ----
+		$sanitized['object_cache_enabled']   = ! empty( $input['object_cache_enabled'] ) ? 1 : 0;
+		$sanitized['object_cache_persistent'] = ! empty( $input['object_cache_persistent'] ) ? 1 : 0;
+		$sanitized['object_cache_driver']    = ( isset( $input['object_cache_driver'] ) && 'memcached' === $input['object_cache_driver'] )
+			? 'memcached' : 'redis';
+		$sanitized['object_cache_host']      = isset( $input['object_cache_host'] )
+			? sanitize_text_field( $input['object_cache_host'] ) : '127.0.0.1';
+		$sanitized['object_cache_port']      = isset( $input['object_cache_port'] )
+			? absint( $input['object_cache_port'] ) : 6379;
+		$sanitized['object_cache_password']  = isset( $input['object_cache_password'] )
+			? sanitize_text_field( $input['object_cache_password'] ) : '';
+		$sanitized['object_cache_db']        = isset( $input['object_cache_db'] )
+			? absint( $input['object_cache_db'] ) : 0;
+		$sanitized['object_cache_global_groups'] = isset( $input['object_cache_global_groups'] )
+			? sanitize_textarea_field( $input['object_cache_global_groups'] ) : '';
+		$sanitized['object_cache_non_persistent_groups'] = isset( $input['object_cache_non_persistent_groups'] )
+			? sanitize_textarea_field( $input['object_cache_non_persistent_groups'] ) : '';
+
+		// Write / delete the JSON config file used by the drop-in.
+		BEPLUSPB_Object_Cache::write_config( $sanitized );
+
 		// ---- Master cache switch — preserved from DB when not submitted. ----
 		// cache_enabled lives on the Dashboard tab outside the main <form>, so it
 		// is never present in the Settings API POST. Read the existing DB value
@@ -319,6 +353,7 @@ class BEPLUSPB_Admin {
 			'cdn'          => '☁️ ' . __( 'CDN', 'beplus-performance-booster' ),
 			'cleanup'      => '🧹 ' . __( 'Cleanup', 'beplus-performance-booster' ),
 			'exclusions'   => '🚫 ' . __( 'Cache Exclusions', 'beplus-performance-booster' ),
+			'object_cache' => '🗄️ ' . __( 'Object Cache', 'beplus-performance-booster' ),
 			'status'       => '🔍 ' . __( 'Status', 'beplus-performance-booster' ),
 			'ai_optimizer' => '🤖 ' . __( 'AI Optimizer', 'beplus-performance-booster' ),
 		);
@@ -326,6 +361,30 @@ class BEPLUSPB_Admin {
 		<div class="wrap bepluspb-settings-wrap">
 			<h1><?php esc_html_e( 'Beplus Performance Booster', 'beplus-performance-booster' ); ?></h1>
 			<p class="bepluspb-tagline"><?php esc_html_e( 'Beplus Performance Booster is a Smart caching, JS/CSS minification, lazy loading, and site cleanup in one lightweight plugin — frontend performance without touching the admin.', 'beplus-performance-booster' ); ?></p>
+
+			<?php // phpcs:disable WordPress.Security.NonceVerification.Recommended -- read-only query params for success notices after redirect. ?>
+			<?php if ( ! empty( $_GET['bepluspb_all_enabled'] ) ) : ?>
+				<div class="notice notice-success is-dismissible">
+					<p><?php esc_html_e( 'All recommended features have been enabled.', 'beplus-performance-booster' ); ?></p>
+				</div>
+			<?php elseif ( ! empty( $_GET['bepluspb_safe_enabled'] ) ) : ?>
+				<div class="notice notice-success is-dismissible">
+					<p><?php esc_html_e( 'Safe recommended features have been enabled. Review the caution options manually when ready.', 'beplus-performance-booster' ); ?></p>
+				</div>
+			<?php elseif ( ! empty( $_GET['bepluspb_quick_enabled'] ) ) : ?>
+				<div class="notice notice-success is-dismissible">
+					<p>
+					<?php
+					printf(
+						/* translators: %s: option key */
+						esc_html__( 'Setting "%s" has been enabled.', 'beplus-performance-booster' ),
+						esc_html( sanitize_key( $_GET['bepluspb_quick_enabled'] ) )
+					);
+					?>
+					</p>
+				</div>
+			<?php endif; ?>
+			<?php // phpcs:enable ?>
 
 			<!-- Tab navigation -->
 			<div class="bepluspb-tabs-nav" role="tablist">
@@ -370,6 +429,10 @@ class BEPLUSPB_Admin {
 					<?php self::render_section_exclusions( $opts ); ?>
 				</div>
 
+				<div id="bepluspb-tab-object_cache" class="bepluspb-tab-panel" role="tabpanel">
+					<?php self::render_section_object_cache( $opts ); ?>
+				</div>
+
 				<div class="bepluspb-save-bar" id="bepluspb-save-bar">
 					<?php submit_button( __( 'Save Settings', 'beplus-performance-booster' ), 'primary', 'submit', false ); ?>
 				</div>
@@ -402,19 +465,156 @@ class BEPLUSPB_Admin {
 	 * @param string $clear_cache_url    Nonce-signed URL for the clear-cache action.
 	 * @param bool   $cache_dir_writable Whether the cache directory is writable.
 	 */
+	/**
+	 * Detect active page / theme builders on this site.
+	 *
+	 * Returns an array of human-readable builder names that are currently
+	 * active so the dashboard can warn about potentially risky options.
+	 *
+	 * @return string[] e.g. ['Elementor', 'WooCommerce Blocks']
+	 */
+	private static function detect_page_builders() {
+		$found = array();
+
+		$checks = array(
+			// class to check                          friendly name
+			'Elementor\Plugin'            => 'Elementor',
+			'ET_Builder_Module'           => 'Divi',
+			'FLBuilder'                   => 'Beaver Builder',
+			'Vc_Manager'                  => 'WPBakery',
+			'Bricks\App'                  => 'Bricks',
+			'OxyEl'                       => 'Oxygen',
+			'Avada'                       => 'Avada',
+			'Brizy'                       => 'Brizy',
+			'SiteOrigin_Panels'           => 'SiteOrigin',
+			'Cornerstone_Plugin'          => 'Cornerstone',
+			'Themify_Builder'             => 'Themify Builder',
+			'UAGB_Loader'                 => 'Ultimate Addons (Gutenberg)',
+		);
+
+		foreach ( $checks as $class => $name ) {
+			if ( class_exists( $class ) ) {
+				$found[] = $name;
+			}
+		}
+
+		// Gutenberg full-site editing: active when FSE theme is used.
+		$theme = wp_get_theme();
+		if ( $theme->get( 'RequiresWP' ) && function_exists( 'gutenberg_is_fse_theme' ) && gutenberg_is_fse_theme() ) {
+			$found[] = 'Full Site Editor';
+		}
+
+		// Check active plugin slugs as a fallback for builders detected via plugin file.
+		$active = function_exists( 'get_option' ) ? (array) get_option( 'active_plugins', array() ) : array();
+		$slug_map = array(
+			'elementor/elementor.php'                    => 'Elementor',
+			'divi-builder/divi-builder.php'              => 'Divi Builder',
+			'js_composer/js_composer.php'                => 'WPBakery',
+			'beaver-builder-lite-version/fl-builder.php' => 'Beaver Builder',
+			'bricks/bricks.php'                          => 'Bricks',
+			'oxygen/functions.php'                       => 'Oxygen',
+			'brizy/brizy.php'                            => 'Brizy',
+		);
+		foreach ( $slug_map as $slug => $name ) {
+			if ( in_array( $slug, $active, true ) && ! in_array( $name, $found, true ) ) {
+				$found[] = $name;
+			}
+		}
+
+		return array_unique( $found );
+	}
+
 	private static function render_section_dashboard( $opts, $clear_cache_url, $cache_dir_writable = true ) {
 		$stats       = BEPLUSPB_Minify::get_cache_stats();
 		$settings_url = admin_url( 'options-general.php?page=beplus-performance-booster' );
 		$htaccess_writable = BEPLUSPB_Htaccess::is_writable();
 
-		// Recommended features for the quick-enable table.
+		// ---- Page builder / theme builder detection ----------------------------
+		$detected_builders = self::detect_page_builders();
+		$has_builder       = ! empty( $detected_builders );
+
+		// ---- Recommended features: richer metadata per option ---------------
+		// impact         : 'high' | 'medium' | 'low'
+		// builder_caution: true = risky with page builders (skip in Safe mode)
+		// caution_note   : shown when a builder is active
+		// locked_check   : optional callable returning true when the option can't be enabled
 		$recommended = array(
-			'lazy_load'        => __( 'Lazy Load Images',          'beplus-performance-booster' ),
-			'minify_css_files' => __( 'Minify CSS Files',          'beplus-performance-booster' ),
-			'minify_js_files'  => __( 'Minify JS Files',           'beplus-performance-booster' ),
-			'js_defer'         => __( 'Defer Non-Critical JS',     'beplus-performance-booster' ),
-			'remove_emoji'     => __( 'Remove Emoji Scripts',      'beplus-performance-booster' ),
-			'cache_headers'    => __( 'Browser Cache (.htaccess)', 'beplus-performance-booster' ),
+			'lazy_load'        => array(
+				'label'           => __( 'Lazy Load Images', 'beplus-performance-booster' ),
+				'impact'          => 'high',
+				'builder_caution' => false,
+			),
+			'cache_headers'    => array(
+				'label'           => __( 'Browser Cache (.htaccess)', 'beplus-performance-booster' ),
+				'impact'          => 'high',
+				'builder_caution' => false,
+				'locked_check'    => static function () {
+					return ! BEPLUSPB_Htaccess::is_writable();
+				},
+				'locked_note'     => __( '.htaccess not writable', 'beplus-performance-booster' ),
+			),
+			'js_defer'         => array(
+				'label'           => __( 'Defer Non-Critical JS', 'beplus-performance-booster' ),
+				'impact'          => 'high',
+				'builder_caution' => true,
+				'caution_note'    => __( 'May break builder front-end scripts — test on staging first.', 'beplus-performance-booster' ),
+			),
+			'js_delay'         => array(
+				'label'           => __( 'Delay JS Until Interaction', 'beplus-performance-booster' ),
+				'impact'          => 'high',
+				'builder_caution' => true,
+				'caution_note'    => __( 'High risk with builders — can delay critical scripts. Add exceptions in JS Exclude list.', 'beplus-performance-booster' ),
+			),
+			'minify_css_files' => array(
+				'label'           => __( 'Minify CSS Files', 'beplus-performance-booster' ),
+				'impact'          => 'medium',
+				'builder_caution' => false,
+				'locked_check'    => static function () use ( $cache_dir_writable ) {
+					return ! $cache_dir_writable;
+				},
+				'locked_note'     => __( 'Cache dir not writable', 'beplus-performance-booster' ),
+			),
+			'minify_js_files'  => array(
+				'label'           => __( 'Minify JS Files', 'beplus-performance-booster' ),
+				'impact'          => 'medium',
+				'builder_caution' => true,
+				'caution_note'    => __( 'Some builder scripts use dynamic code that may not minify cleanly.', 'beplus-performance-booster' ),
+				'locked_check'    => static function () use ( $cache_dir_writable ) {
+					return ! $cache_dir_writable;
+				},
+				'locked_note'     => __( 'Cache dir not writable', 'beplus-performance-booster' ),
+			),
+			'remove_emoji'     => array(
+				'label'           => __( 'Remove Emoji Scripts', 'beplus-performance-booster' ),
+				'impact'          => 'low',
+				'builder_caution' => false,
+			),
+			'remove_embed'     => array(
+				'label'           => __( 'Remove oEmbed Scripts', 'beplus-performance-booster' ),
+				'impact'          => 'low',
+				'builder_caution' => false,
+			),
+			'html_minify'      => array(
+				'label'           => __( 'Minify HTML Output', 'beplus-performance-booster' ),
+				'impact'          => 'medium',
+				'builder_caution' => true,
+				'caution_note'    => __( 'Inline scripts inside builder HTML can occasionally be affected.', 'beplus-performance-booster' ),
+			),
+		);
+
+		// Sort: high → medium → low; within same impact, safe options before caution.
+		$impact_order = array( 'high' => 0, 'medium' => 1, 'low' => 2 );
+		uasort(
+			$recommended,
+			static function ( $a, $b ) use ( $impact_order ) {
+				$ia = isset( $impact_order[ $a['impact'] ] ) ? $impact_order[ $a['impact'] ] : 1;
+				$ib = isset( $impact_order[ $b['impact'] ] ) ? $impact_order[ $b['impact'] ] : 1;
+				if ( $ia !== $ib ) {
+					return $ia - $ib;
+				}
+				// Same impact: non-caution first.
+				return (int) $a['builder_caution'] - (int) $b['builder_caution'];
+			}
 		);
 		?>
 
@@ -544,27 +744,120 @@ class BEPLUSPB_Admin {
 			<div class="bepluspb-card">
 				<div class="bepluspb-card-header">
 					<h2><?php esc_html_e( 'Recommended Settings', 'beplus-performance-booster' ); ?></h2>
-					<p><?php esc_html_e( 'Quick-enable the most impactful performance features.', 'beplus-performance-booster' ); ?></p>
+					<p><?php esc_html_e( 'Tailored performance features based on your site setup.', 'beplus-performance-booster' ); ?></p>
 				</div>
 				<div class="bepluspb-card-body bepluspb-card-body--flush">
+
+					<?php
+					// Check inactive / locked state for each recommended item.
+					$has_inactive_safe   = false;
+					$has_inactive_any    = false;
+					foreach ( $recommended as $rec_key => $rec ) {
+						$rec_locked = ! empty( $rec['locked_check'] ) && call_user_func( $rec['locked_check'] );
+						if ( empty( $opts[ $rec_key ] ) && ! $rec_locked ) {
+							$has_inactive_any = true;
+							if ( empty( $rec['builder_caution'] ) ) {
+								$has_inactive_safe = true;
+							}
+						}
+					}
+
+					// Builder detection notice.
+					if ( $has_builder ) :
+					?>
+					<div class="bepluspb-builder-notice">
+						<span class="dashicons dashicons-info-outline" aria-hidden="true"></span>
+						<div>
+							<strong>
+								<?php
+								printf(
+									/* translators: %s: comma-separated builder names */
+									esc_html__( '%s detected', 'beplus-performance-booster' ),
+									esc_html( implode( ', ', $detected_builders ) )
+								);
+								?>
+							</strong>
+							<?php esc_html_e( ' — options marked ⚠ may conflict with your builder. Enable them one at a time and test before deploying to production.', 'beplus-performance-booster' ); ?>
+						</div>
+					</div>
+					<?php endif; ?>
+
+					<?php if ( $has_inactive_any || ( $has_builder && $has_inactive_safe ) ) : ?>
+					<div class="bepluspb-rec-actions-bar">
+						<?php if ( $has_builder && $has_inactive_safe ) : ?>
+							<?php
+							$enable_safe_url = wp_nonce_url(
+								admin_url( 'admin-post.php?action=bepluspb_enable_all_recommended&bepluspb_safe_only=1' ),
+								'bepluspb_enable_all_recommended'
+							);
+							?>
+							<a href="<?php echo esc_url( $enable_safe_url ); ?>" class="button button-primary">
+								✅ <?php esc_html_e( 'Enable Safe Options', 'beplus-performance-booster' ); ?>
+							</a>
+							<?php if ( $has_inactive_any ) : ?>
+								<?php
+								$enable_all_url = wp_nonce_url(
+									admin_url( 'admin-post.php?action=bepluspb_enable_all_recommended' ),
+									'bepluspb_enable_all_recommended'
+								);
+								?>
+								<a href="<?php echo esc_url( $enable_all_url ); ?>" class="button button-secondary bepluspb-enable-all-advanced">
+									⚡ <?php esc_html_e( 'Enable All (advanced)', 'beplus-performance-booster' ); ?>
+								</a>
+							<?php endif; ?>
+						<?php elseif ( $has_inactive_any ) : ?>
+							<?php
+							$enable_all_url = wp_nonce_url(
+								admin_url( 'admin-post.php?action=bepluspb_enable_all_recommended' ),
+								'bepluspb_enable_all_recommended'
+							);
+							?>
+							<a href="<?php echo esc_url( $enable_all_url ); ?>" class="button button-primary">
+								⚡ <?php esc_html_e( 'Enable All Recommended', 'beplus-performance-booster' ); ?>
+							</a>
+						<?php endif; ?>
+					</div>
+					<?php endif; ?>
+
 					<table class="bepluspb-rec-table">
 						<thead>
 							<tr>
 								<th><?php esc_html_e( 'Feature', 'beplus-performance-booster' ); ?></th>
+								<th><?php esc_html_e( 'Impact', 'beplus-performance-booster' ); ?></th>
 								<th><?php esc_html_e( 'Status', 'beplus-performance-booster' ); ?></th>
 								<th></th>
 							</tr>
 						</thead>
 						<tbody>
-							<?php foreach ( $recommended as $key => $label ) :
-								$is_on = ! empty( $opts[ $key ] );
-								$locked = ( 'cache_headers' === $key && ! $htaccess_writable );
+							<?php
+							$impact_labels = array(
+								'high'   => __( 'High',   'beplus-performance-booster' ),
+								'medium' => __( 'Medium', 'beplus-performance-booster' ),
+								'low'    => __( 'Low',    'beplus-performance-booster' ),
+							);
+							foreach ( $recommended as $key => $rec ) :
+								$is_on  = ! empty( $opts[ $key ] );
+								$locked = ! empty( $rec['locked_check'] ) && call_user_func( $rec['locked_check'] );
+								$is_caution = $has_builder && ! empty( $rec['builder_caution'] );
 							?>
-							<tr>
-								<td><?php echo esc_html( $label ); ?></td>
+							<tr class="<?php echo $is_caution ? 'bepluspb-rec-row--caution' : ''; ?>">
+								<td>
+									<?php echo esc_html( $rec['label'] ); ?>
+									<?php if ( $is_caution ) : ?>
+										<span class="bepluspb-caution-badge" title="<?php echo esc_attr( $rec['caution_note'] ?? '' ); ?>">⚠</span>
+										<span class="bepluspb-caution-tip"><?php echo esc_html( $rec['caution_note'] ?? '' ); ?></span>
+									<?php endif; ?>
+								</td>
+								<td>
+									<span class="bepluspb-impact-badge bepluspb-impact--<?php echo esc_attr( $rec['impact'] ); ?>">
+										<?php echo esc_html( $impact_labels[ $rec['impact'] ] ?? $rec['impact'] ); ?>
+									</span>
+								</td>
 								<td>
 									<?php if ( $is_on ) : ?>
 										<span class="bepluspb-status-badge active"><?php esc_html_e( 'Active', 'beplus-performance-booster' ); ?></span>
+									<?php elseif ( $locked ) : ?>
+										<span class="bepluspb-status-badge locked"><?php esc_html_e( 'Locked', 'beplus-performance-booster' ); ?></span>
 									<?php else : ?>
 										<span class="bepluspb-status-badge inactive"><?php esc_html_e( 'Inactive', 'beplus-performance-booster' ); ?></span>
 									<?php endif; ?>
@@ -573,14 +866,16 @@ class BEPLUSPB_Admin {
 									<?php if ( $is_on ) : ?>
 										<span class="bepluspb-status-check dashicons dashicons-yes"></span>
 									<?php elseif ( $locked ) : ?>
-										<span class="description" style="font-size:11px;"><?php esc_html_e( 'N/A', 'beplus-performance-booster' ); ?></span>
+										<span class="description" style="font-size:11px;">
+											<?php echo esc_html( $rec['locked_note'] ?? __( 'N/A', 'beplus-performance-booster' ) ); ?>
+										</span>
 									<?php else : ?>
 										<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 											<input type="hidden" name="action" value="bepluspb_quick_enable">
 											<input type="hidden" name="bepluspb_option" value="<?php echo esc_attr( $key ); ?>">
 											<?php wp_nonce_field( 'bepluspb_quick_enable_' . $key, 'bepluspb_quick_enable_nonce' ); ?>
-											<button type="submit" class="button button-secondary bepluspb-quick-enable-btn">
-												<?php esc_html_e( 'Enable', 'beplus-performance-booster' ); ?>
+											<button type="submit" class="button button-secondary bepluspb-quick-enable-btn <?php echo $is_caution ? 'bepluspb-quick-enable-btn--caution' : ''; ?>">
+												<?php echo $is_caution ? esc_html__( 'Enable (test first)', 'beplus-performance-booster' ) : esc_html__( 'Enable', 'beplus-performance-booster' ); ?>
 											</button>
 										</form>
 									<?php endif; ?>
@@ -1419,6 +1714,64 @@ class BEPLUSPB_Admin {
 		$has_zlib   = extension_loaded( 'zlib' );
 		$has_mb     = extension_loaded( 'mbstring' );
 
+		// ---- PHP Extensions for Object Cache / performance ----
+		$ext_checks = array(
+			'redis'     => array(
+				'label'    => 'Redis',
+				'loaded'   => extension_loaded( 'redis' ),
+				'required' => false,
+				'note'     => __( 'Required for Redis object cache.', 'beplus-performance-booster' ),
+			),
+			'memcached' => array(
+				'label'    => 'Memcached',
+				'loaded'   => extension_loaded( 'memcached' ),
+				'required' => false,
+				'note'     => __( 'Required for Memcached object cache.', 'beplus-performance-booster' ),
+			),
+			'opcache'   => array(
+				'label'    => 'OPcache',
+				'loaded'   => extension_loaded( 'Zend OPcache' ),
+				'required' => false,
+				'note'     => __( 'PHP bytecode cache — strongly recommended for performance.', 'beplus-performance-booster' ),
+			),
+			'curl'      => array(
+				'label'    => 'cURL',
+				'loaded'   => extension_loaded( 'curl' ),
+				'required' => true,
+				'note'     => __( 'Required for HTTP requests (WordPress core dependency).', 'beplus-performance-booster' ),
+			),
+			'gd'        => array(
+				'label'    => 'GD / ImageMagick',
+				'loaded'   => extension_loaded( 'gd' ) || extension_loaded( 'imagick' ),
+				'required' => false,
+				'note'     => __( 'Required for image processing (thumbnails, WebP).', 'beplus-performance-booster' ),
+			),
+			'mbstring'  => array(
+				'label'    => 'mbstring',
+				'loaded'   => extension_loaded( 'mbstring' ),
+				'required' => true,
+				'note'     => __( 'Multi-byte string functions — required by WordPress core.', 'beplus-performance-booster' ),
+			),
+			'openssl'   => array(
+				'label'    => 'OpenSSL',
+				'loaded'   => extension_loaded( 'openssl' ),
+				'required' => false,
+				'note'     => __( 'Required for HTTPS / encrypted connections.', 'beplus-performance-booster' ),
+			),
+			'zlib'      => array(
+				'label'    => 'zlib',
+				'loaded'   => extension_loaded( 'zlib' ),
+				'required' => false,
+				'note'     => __( 'Used for gzip output compression.', 'beplus-performance-booster' ),
+			),
+			'intl'      => array(
+				'label'    => 'intl',
+				'loaded'   => extension_loaded( 'intl' ),
+				'required' => false,
+				'note'     => __( 'Internationalisation support.', 'beplus-performance-booster' ),
+			),
+		);
+
 		$mem_bytes = $parse_bytes( $mem );
 
 		if ( version_compare( $php_ver, '7.4', '>=' ) ) {
@@ -1725,6 +2078,28 @@ class BEPLUSPB_Admin {
 				</div>
 			</div>
 
+			<?php // ---- Panel: PHP Extensions ------------------------------------- ?>
+			<div class="bepluspb-card">
+				<div class="bepluspb-card-header">
+					<h2><?php esc_html_e( 'PHP Extensions', 'beplus-performance-booster' ); ?></h2>
+				</div>
+				<div class="bepluspb-card-body bepluspb-status-table">
+					<?php
+					foreach ( $ext_checks as $ext ) {
+						$loaded = $ext['loaded'];
+						if ( $loaded ) {
+							$status_badge = $badge( 'ok', $t_ok );
+						} elseif ( $ext['required'] ) {
+							$status_badge = $badge( 'error', $t_error );
+						} else {
+							$status_badge = $badge( 'warn', $t_missing );
+						}
+						$row( esc_html( $ext['label'] ), esc_html( $ext['note'] ), $status_badge );
+					}
+					?>
+				</div>
+			</div>
+
 		</div><!-- .bepluspb-status-grid -->
 		<?php
 	}
@@ -1732,28 +2107,28 @@ class BEPLUSPB_Admin {
 	/**
 	 * Render the Recommendations panel shown at the top of the Status tab.
 	 *
-	 * Builds a list of:
-	 *  - ❌ Errors   — block correct operation (e.g. cache dir not writable).
-	 *  - ⚠️ Warnings — sub-optimal config (e.g. WP_DEBUG on, old PHP, multisite).
-	 *  - 💡 Suggestions — recommended features not yet enabled (lazy load, defer JS…).
-	 *  - ✅ Good     — shown only when everything looks healthy.
+	 * Builds a prioritised list of:
+	 *  - ⛔ Errors      — block correct operation (e.g. cache dir not writable).
+	 *  - ⚠️ Warnings   — sub-optimal config (e.g. WP_DEBUG on, old PHP, multisite).
+	 *  - 💡 Suggestions — recommended features not yet enabled, sorted by impact.
+	 *  - ✅ Good        — shown only when everything looks healthy.
 	 *
-	 * Each item has a one-line "what" + "why/how" message and, when relevant,
-	 * a link that jumps to the right tab so the user can act immediately.
+	 * Each item carries an impact level (high / medium / low) and, where possible,
+	 * a quick-enable inline form so the user can act without leaving the page.
 	 *
-	 * @param array $opts            Current option values.
-	 * @param bool  $dir_writable    Whether the cache directory (or its parent) is writable.
-	 * @param bool  $dir_exists      Whether the cache directory exists.
-	 * @param bool  $ht_writable     Whether the .htaccess file (or its parent) is writable.
-	 * @param bool  $ht_exists       Whether the .htaccess file exists.
-	 * @param bool  $wc_writable     Whether wp-content is writable.
-	 * @param string $php_ver        Current PHP version string.
-	 * @param string $wp_ver         Current WordPress version string.
-	 * @param bool  $wp_debug        Whether WP_DEBUG is on.
-	 * @param bool  $is_multi        Whether this is a multisite install.
-	 * @param bool  $has_zlib        Whether the Zlib PHP extension is loaded.
-	 * @param int   $mem_bytes       PHP memory limit in bytes (-1 = unlimited).
-	 * @param array $flagged_plugins Detected potentially-conflicting active plugins.
+	 * @param array  $opts            Current option values.
+	 * @param bool   $dir_writable    Whether the cache directory (or its parent) is writable.
+	 * @param bool   $dir_exists      Whether the cache directory exists.
+	 * @param bool   $ht_writable     Whether the .htaccess file (or its parent) is writable.
+	 * @param bool   $ht_exists       Whether the .htaccess file exists.
+	 * @param bool   $wc_writable     Whether wp-content is writable.
+	 * @param string $php_ver         Current PHP version string.
+	 * @param string $wp_ver          Current WordPress version string.
+	 * @param bool   $wp_debug        Whether WP_DEBUG is on.
+	 * @param bool   $is_multi        Whether this is a multisite install.
+	 * @param bool   $has_zlib        Whether the Zlib PHP extension is loaded.
+	 * @param int    $mem_bytes       PHP memory limit in bytes (-1 = unlimited).
+	 * @param array  $flagged_plugins Detected potentially-conflicting active plugins.
 	 */
 	private static function render_status_recommendations(
 		$opts,
@@ -1771,9 +2146,56 @@ class BEPLUSPB_Admin {
 		$flagged_plugins
 	) {
 		$settings_url = admin_url( 'options-general.php?page=beplus-performance-booster' );
+
+		// Link to a specific settings tab.
 		$tab_link = static function ( $tab, $label ) use ( $settings_url ) {
 			return '<a href="' . esc_url( $settings_url . '#bepluspb-tab-' . $tab ) . '" class="bepluspb-rec-link">' . esc_html( $label ) . ' →</a>';
 		};
+
+		// Inline quick-enable form. Submits to admin-post.php and redirects back.
+		$quick_form = static function ( $option_key, $label = null ) {
+			if ( null === $label ) {
+				$label = __( 'Enable now', 'beplus-performance-booster' );
+			}
+			$nonce = wp_create_nonce( 'bepluspb_quick_enable_' . $option_key );
+			return '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" class="bepluspb-rec-quick-form">'
+				. '<input type="hidden" name="action" value="bepluspb_quick_enable">'
+				. '<input type="hidden" name="bepluspb_option" value="' . esc_attr( $option_key ) . '">'
+				. '<input type="hidden" name="bepluspb_quick_enable_nonce" value="' . esc_attr( $nonce ) . '">'
+				. '<button type="submit" class="button button-small">' . esc_html( $label ) . '</button>'
+				. '</form>';
+		};
+
+		// Tags allowed in the 'action' slot (forms + simple links).
+		$allowed_action = array(
+			'a'      => array( 'href' => array(), 'class' => array() ),
+			'form'   => array( 'method' => array(), 'action' => array(), 'class' => array() ),
+			'input'  => array( 'type' => array(), 'name' => array(), 'value' => array() ),
+			'button' => array( 'type' => array(), 'class' => array() ),
+			'small'  => array(),
+			'br'     => array(),
+		);
+
+		// Tags allowed in the 'detail' slot.
+		$allowed_detail = array(
+			'code'   => array(),
+			'em'     => array(),
+			'strong' => array(),
+		);
+
+		// ---- Extra context needed by new recommendation items -------------------
+		$cache_on      = ! empty( $opts['cache_enabled'] );
+		$oc_status     = BEPLUSPB_Object_Cache::get_status();
+		$is_woo        = class_exists( 'WooCommerce' );
+		$has_opcache   = extension_loaded( 'Zend OPcache' ) && (bool) ini_get( 'opcache.enable' );
+		$has_redis     = extension_loaded( 'redis' );
+		$has_memcached = extension_loaded( 'memcached' );
+		$oc_enabled    = ! empty( $opts['object_cache_enabled'] );
+		$oc_driver     = isset( $opts['object_cache_driver'] ) ? $opts['object_cache_driver'] : 'redis';
+		$oc_ext_ok     = ( 'redis' === $oc_driver && $has_redis ) || ( 'memcached' === $oc_driver && $has_memcached );
+
+		// Helper: note appended to quick-enable when master cache must be ON too.
+		$cache_note = '<br><small>' . esc_html__( 'Note: the master cache switch must also be ON.', 'beplus-performance-booster' ) . '</small>';
 
 		$errors      = array();
 		$warnings    = array();
@@ -1787,6 +2209,7 @@ class BEPLUSPB_Admin {
 			$errors[] = array(
 				'title'  => __( 'wp-content is not writable', 'beplus-performance-booster' ),
 				'detail' => __( 'The plugin cannot create the cache directory inside wp-content. Set wp-content permissions to 755 (or contact your host).', 'beplus-performance-booster' ),
+				'impact' => 'high',
 			);
 		}
 
@@ -1795,17 +2218,48 @@ class BEPLUSPB_Admin {
 				'title'  => __( 'Cache directory is not writable', 'beplus-performance-booster' ),
 				'detail' => sprintf(
 					/* translators: %s: cache directory path */
-					__( 'Minified CSS/JS files cannot be written to %s. The plugin will silently fall back to the original (un-minified) files. Set the directory to 755.', 'beplus-performance-booster' ),
+					__( 'Minified CSS/JS files cannot be written to %s. The plugin will silently fall back to the original files. Set directory permissions to 755.', 'beplus-performance-booster' ),
 					'<code>' . esc_html( BEPLUSPB_CACHE_DIR ) . '</code>'
 				),
+				'impact' => 'high',
 			);
 		}
 
 		if ( ! empty( $opts['cache_headers'] ) && ! $ht_writable ) {
 			$errors[] = array(
 				'title'  => __( 'Browser caching is on but .htaccess is not writable', 'beplus-performance-booster' ),
-				'detail' => __( 'The browser cache rules cannot be injected into .htaccess. Make the .htaccess file writable (644) and re-save the Cache Exclusions tab.', 'beplus-performance-booster' ),
+				'detail' => __( 'The browser cache rules cannot be injected into .htaccess. Make the file writable (644) and re-save the Cache Exclusions tab.', 'beplus-performance-booster' ),
 				'action' => $tab_link( 'exclusions', __( 'Open Cache Exclusions', 'beplus-performance-booster' ) ),
+				'impact' => 'high',
+			);
+		}
+
+		// Object cache enabled but the required PHP extension is missing.
+		if ( $oc_enabled && ! $oc_ext_ok ) {
+			$errors[] = array(
+				'title'  => sprintf(
+					/* translators: %s: driver name (Redis or Memcached) */
+					__( 'Object Cache is on but the PHP %s extension is not loaded', 'beplus-performance-booster' ),
+					ucfirst( $oc_driver )
+				),
+				'detail' => sprintf(
+					/* translators: %s: driver name */
+					__( 'Object Cache is configured for %s but the required extension is missing — falling back to in-memory cache only. Install php-%s via your server package manager or ask your host.', 'beplus-performance-booster' ),
+					ucfirst( $oc_driver ),
+					strtolower( $oc_driver )
+				),
+				'action' => $tab_link( 'object_cache', __( 'Open Object Cache settings', 'beplus-performance-booster' ) ),
+				'impact' => 'high',
+			);
+		}
+
+		// Object cache enabled in settings but drop-in not installed.
+		if ( $oc_enabled && $oc_ext_ok && ! $oc_status['dropin_installed'] ) {
+			$errors[] = array(
+				'title'  => __( 'Object Cache is enabled but the drop-in is not installed', 'beplus-performance-booster' ),
+				'detail' => __( 'The setting is ON but wp-content/object-cache.php has not been deployed yet. Go to the Object Cache tab and click "Install Drop-in" to activate persistent caching.', 'beplus-performance-booster' ),
+				'action' => $tab_link( 'object_cache', __( 'Open Object Cache settings', 'beplus-performance-booster' ) ),
+				'impact' => 'high',
 			);
 		}
 
@@ -1813,50 +2267,65 @@ class BEPLUSPB_Admin {
 		// Warnings — sub-optimal but not breaking
 		// =====================================================================
 
-		if ( empty( $opts['cache_enabled'] ) ) {
+		if ( ! $cache_on ) {
 			$warnings[] = array(
-				'title'  => __( 'Master cache is OFF', 'beplus-performance-booster' ),
-				'detail' => __( 'All CSS/JS minification, caching, lazy loading, and cleanup features are currently disabled. Turn on the master toggle on the Dashboard to start optimising.', 'beplus-performance-booster' ),
-				'action' => $tab_link( 'dashboard', __( 'Open Dashboard', 'beplus-performance-booster' ) ),
+				'title'  => __( 'Master cache switch is OFF', 'beplus-performance-booster' ),
+				'detail' => __( 'All CSS/JS minification, lazy loading, and cleanup features are disabled while the master toggle is off. Enable it to start optimising.', 'beplus-performance-booster' ),
+				'action' => $quick_form( 'cache_enabled', __( 'Turn on now', 'beplus-performance-booster' ) )
+					. ' ' . $tab_link( 'dashboard', __( 'Open Dashboard', 'beplus-performance-booster' ) ),
+				'impact' => 'high',
 			);
 		}
 
-		if ( version_compare( $php_ver, '7.4', '<' ) ) {
+		if ( version_compare( $php_ver, '8.0', '<' ) ) {
 			$warnings[] = array(
 				'title'  => sprintf(
 					/* translators: %s: detected PHP version */
-					__( 'PHP %s is outdated', 'beplus-performance-booster' ),
+					__( 'PHP %s — upgrade recommended', 'beplus-performance-booster' ),
 					esc_html( $php_ver )
 				),
-				'detail' => __( 'WordPress recommends PHP 7.4 or newer (8.1+ for best performance). Ask your host to upgrade.', 'beplus-performance-booster' ),
+				'detail' => __( 'PHP 8.0+ includes the JIT compiler for measurable speed gains, and PHP 8.1+ adds fibers and performance-oriented changes. Ask your host to upgrade for free performance wins.', 'beplus-performance-booster' ),
+				'impact' => version_compare( $php_ver, '7.4', '<' ) ? 'high' : 'medium',
 			);
 		}
 
 		if ( -1 !== $mem_bytes && $mem_bytes < 128 * 1024 * 1024 ) {
 			$warnings[] = array(
-				'title'  => __( 'PHP memory_limit is low', 'beplus-performance-booster' ),
-				'detail' => __( 'Minifying many large CSS/JS files can hit the PHP memory limit. Set memory_limit to at least 128M in php.ini or wp-config.php.', 'beplus-performance-booster' ),
+				'title'  => __( 'PHP memory_limit is below 128M', 'beplus-performance-booster' ),
+				'detail' => __( 'Minifying many large CSS/JS files can exhaust the PHP memory limit. Set memory_limit = 128M or higher in php.ini or wp-config.php.', 'beplus-performance-booster' ),
+				'impact' => 'medium',
 			);
 		}
 
 		if ( $wp_debug ) {
 			$warnings[] = array(
 				'title'  => __( 'WP_DEBUG is on', 'beplus-performance-booster' ),
-				'detail' => __( 'WP_DEBUG should be OFF on production sites. Set WP_DEBUG to false in wp-config.php to avoid surfacing PHP notices to visitors.', 'beplus-performance-booster' ),
+				'detail' => __( 'WP_DEBUG should be off on production sites. Set define(\'WP_DEBUG\', false) in wp-config.php to prevent PHP notices from appearing to visitors.', 'beplus-performance-booster' ),
+				'impact' => 'medium',
 			);
 		}
 
 		if ( $is_multi ) {
 			$warnings[] = array(
 				'title'  => __( 'WordPress Multisite detected', 'beplus-performance-booster' ),
-				'detail' => __( 'This plugin is not designed for Multisite. The cache directory and .htaccess block are shared across all sub-sites. Install it on individual sub-sites instead of network-activating.', 'beplus-performance-booster' ),
+				'detail' => __( 'This plugin is not designed for Multisite — the shared cache directory and .htaccess block affect every sub-site. Install it on individual sub-sites rather than network-activating.', 'beplus-performance-booster' ),
+				'impact' => 'medium',
 			);
 		}
 
 		if ( ! $has_zlib ) {
 			$warnings[] = array(
-				'title'  => __( 'Zlib extension missing', 'beplus-performance-booster' ),
-				'detail' => __( 'PHP Zlib is not loaded, so gzip compression cannot be applied at the PHP level. Ask your host to enable the zlib extension.', 'beplus-performance-booster' ),
+				'title'  => __( 'PHP Zlib extension is not loaded', 'beplus-performance-booster' ),
+				'detail' => __( 'Zlib is needed for gzip output compression at the PHP level. Ask your host to enable the zlib extension.', 'beplus-performance-booster' ),
+				'impact' => 'medium',
+			);
+		}
+
+		if ( ! $has_opcache ) {
+			$warnings[] = array(
+				'title'  => __( 'OPcache is not active', 'beplus-performance-booster' ),
+				'detail' => __( 'PHP OPcache compiles PHP files once and caches the bytecode — cutting server response time 50–80% with zero code changes. Enable opcache.enable = 1 in php.ini or ask your host.', 'beplus-performance-booster' ),
+				'impact' => 'high',
 			);
 		}
 
@@ -1866,81 +2335,194 @@ class BEPLUSPB_Admin {
 				$names[] = $data['Name'];
 			}
 			$warnings[] = array(
-				'title'  => __( 'Another caching/minification plugin is active', 'beplus-performance-booster' ),
+				'title'  => __( 'Another caching / minification plugin is active', 'beplus-performance-booster' ),
 				'detail' => sprintf(
 					/* translators: %s: comma-separated list of plugin names */
-					__( 'Running two optimisation plugins can produce double-minified or broken assets. Detected: %s. Deactivate one of them to be safe.', 'beplus-performance-booster' ),
+					__( 'Running two optimisation plugins can produce double-minified or broken assets. Detected: %s. Deactivate one to avoid conflicts.', 'beplus-performance-booster' ),
 					'<em>' . esc_html( implode( ', ', $names ) ) . '</em>'
 				),
+				'impact' => 'high',
 			);
 		}
 
 		// =====================================================================
-		// Suggestions — recommended features not yet enabled
+		// Suggestions — recommended features not yet enabled.
+		// Shown regardless of cache_enabled so users see the full picture.
+		// Each item that requires master cache being ON notes this clearly.
 		// =====================================================================
 
-		// Only suggest enabling features when the master cache is ON; otherwise the
-		// "Master cache is OFF" warning above is the priority action.
-		if ( ! empty( $opts['cache_enabled'] ) ) {
-
-			if ( empty( $opts['lazy_load'] ) ) {
-				$suggestions[] = array(
-					'title'  => __( 'Enable lazy loading', 'beplus-performance-booster' ),
-					'detail' => __( 'Add loading="lazy" to off-screen images so they only load when scrolled into view — large Core Web Vitals win on image-heavy pages.', 'beplus-performance-booster' ),
-					'action' => $tab_link( 'cache_files', __( 'Open Cache Files tab', 'beplus-performance-booster' ) ),
-				);
+		if ( empty( $opts['lazy_load'] ) ) {
+			$action = $quick_form( 'lazy_load' );
+			if ( ! $cache_on ) {
+				$action .= $cache_note;
 			}
-
-			if ( empty( $opts['minify_css_files'] ) && $dir_writable ) {
-				$suggestions[] = array(
-					'title'  => __( 'Minify CSS files', 'beplus-performance-booster' ),
-					'detail' => __( 'Strip comments and whitespace from every enqueued CSS file and serve the cached version. Typically cuts CSS payload 10–30%.', 'beplus-performance-booster' ),
-					'action' => $tab_link( 'cache_files', __( 'Open Cache Files tab', 'beplus-performance-booster' ) ),
-				);
-			}
-
-			if ( empty( $opts['minify_js_files'] ) && $dir_writable ) {
-				$suggestions[] = array(
-					'title'  => __( 'Minify JS files', 'beplus-performance-booster' ),
-					'detail' => __( 'Strip comments and whitespace from every enqueued JS file. Saves bytes and improves time-to-interactive.', 'beplus-performance-booster' ),
-					'action' => $tab_link( 'cache_files', __( 'Open Cache Files tab', 'beplus-performance-booster' ) ),
-				);
-			}
-
-			if ( empty( $opts['js_defer'] ) ) {
-				$suggestions[] = array(
-					'title'  => __( 'Defer non-critical JS', 'beplus-performance-booster' ),
-					'detail' => __( 'Add the defer attribute to scripts so they fetch in parallel and execute after HTML parsing — major boost to First Contentful Paint.', 'beplus-performance-booster' ),
-					'action' => $tab_link( 'cache_files', __( 'Open Cache Files tab', 'beplus-performance-booster' ) ),
-				);
-			}
-
-			if ( empty( $opts['remove_emoji'] ) ) {
-				$suggestions[] = array(
-					'title'  => __( 'Remove emoji scripts', 'beplus-performance-booster' ),
-					'detail' => __( 'WordPress loads a JS+CSS pair to polyfill emoji on old browsers that no longer exist. Removing it shaves ~10KB and one HTTP request from every page.', 'beplus-performance-booster' ),
-					'action' => $tab_link( 'cleanup', __( 'Open Cleanup tab', 'beplus-performance-booster' ) ),
-				);
-			}
-
-			if ( empty( $opts['cache_headers'] ) && $ht_writable ) {
-				$suggestions[] = array(
-					'title'  => __( 'Enable browser cache headers', 'beplus-performance-booster' ),
-					'detail' => __( 'Inject 1-year cache headers and gzip/brotli rules into .htaccess so returning visitors load static assets from their local cache.', 'beplus-performance-booster' ),
-					'action' => $tab_link( 'exclusions', __( 'Open Cache Exclusions tab', 'beplus-performance-booster' ) ),
-				);
-			}
-
-			if ( empty( $opts['html_minify'] ) ) {
-				$suggestions[] = array(
-					'title'  => __( 'Minify HTML output', 'beplus-performance-booster' ),
-					'detail' => __( 'Collapse whitespace between HTML tags in the rendered page. Small per-request win that adds up across the whole site.', 'beplus-performance-booster' ),
-					'action' => $tab_link( 'cleanup', __( 'Open Cleanup tab', 'beplus-performance-booster' ) ),
-				);
-			}
+			$suggestions[] = array(
+				'title'  => __( 'Enable lazy loading', 'beplus-performance-booster' ),
+				'detail' => __( 'Adds loading="lazy" to off-screen images so they load only when scrolled into view. One of the highest-impact Core Web Vitals improvements on image-heavy pages.', 'beplus-performance-booster' ),
+				'action' => $action,
+				'impact' => 'high',
+			);
 		}
 
+		if ( empty( $opts['js_defer'] ) ) {
+			$action = $quick_form( 'js_defer' );
+			if ( ! $cache_on ) {
+				$action .= $cache_note;
+			}
+			$suggestions[] = array(
+				'title'  => __( 'Defer non-critical JavaScript', 'beplus-performance-booster' ),
+				'detail' => __( 'Adds the defer attribute to enqueued scripts so they fetch in parallel and execute after HTML parsing — a major boost to First Contentful Paint.', 'beplus-performance-booster' ),
+				'action' => $action,
+				'impact' => 'high',
+			);
+		}
+
+		if ( empty( $opts['js_delay'] ) ) {
+			$action = $quick_form( 'js_delay' );
+			if ( ! $cache_on ) {
+				$action .= $cache_note;
+			}
+			$suggestions[] = array(
+				'title'  => __( 'Delay JS execution until user interaction', 'beplus-performance-booster' ),
+				'detail' => __( 'Holds all non-critical scripts until the first click, scroll, or keypress. Dramatically improves Time to Interactive and Lighthouse performance scores on JS-heavy themes.', 'beplus-performance-booster' ),
+				'action' => $action,
+				'impact' => 'high',
+			);
+		}
+
+		if ( empty( $opts['cache_headers'] ) && $ht_writable ) {
+			$action = $quick_form( 'cache_headers' );
+			if ( ! $cache_on ) {
+				$action .= $cache_note;
+			}
+			$suggestions[] = array(
+				'title'  => __( 'Enable browser cache headers', 'beplus-performance-booster' ),
+				'detail' => __( 'Injects 1-year cache headers and gzip/brotli rules into .htaccess. Returning visitors load static assets from their local browser cache instead of re-downloading them.', 'beplus-performance-booster' ),
+				'action' => $action,
+				'impact' => 'high',
+			);
+		}
+
+		// Object cache: extension available but feature not enabled.
+		if ( ! $oc_enabled && ( $has_redis || $has_memcached ) ) {
+			$driver_name = $has_redis ? 'Redis' : 'Memcached';
+			$suggestions[] = array(
+				'title'  => sprintf(
+					/* translators: %s: driver name */
+					__( 'Enable Object Cache — %s extension detected', 'beplus-performance-booster' ),
+					$driver_name
+				),
+				'detail' => sprintf(
+					/* translators: %s: driver name */
+					__( 'The PHP %s extension is installed and ready. Enabling Object Cache stores WP_Query results, transients, and post meta in a persistent in-memory store — can cut DB queries per page by 60–80%%.', 'beplus-performance-booster' ),
+					$driver_name
+				),
+				'action' => $tab_link( 'object_cache', __( 'Open Object Cache settings', 'beplus-performance-booster' ) ),
+				'impact' => 'high',
+			);
+		}
+
+		if ( empty( $opts['minify_css_files'] ) && $dir_writable ) {
+			$action = $quick_form( 'minify_css_files' );
+			if ( ! $cache_on ) {
+				$action .= $cache_note;
+			}
+			$suggestions[] = array(
+				'title'  => __( 'Minify CSS files', 'beplus-performance-booster' ),
+				'detail' => __( 'Strips comments and whitespace from every enqueued CSS file and serves the cached version. Typically reduces CSS payload by 10–30%.', 'beplus-performance-booster' ),
+				'action' => $action,
+				'impact' => 'medium',
+			);
+		}
+
+		if ( empty( $opts['minify_js_files'] ) && $dir_writable ) {
+			$action = $quick_form( 'minify_js_files' );
+			if ( ! $cache_on ) {
+				$action .= $cache_note;
+			}
+			$suggestions[] = array(
+				'title'  => __( 'Minify JS files', 'beplus-performance-booster' ),
+				'detail' => __( 'Strips comments and whitespace from every enqueued JS file and serves the cached version. Saves bytes and improves time-to-interactive.', 'beplus-performance-booster' ),
+				'action' => $action,
+				'impact' => 'medium',
+			);
+		}
+
+		// WooCommerce active but remove_woo_scripts is off.
+		if ( $is_woo && empty( $opts['remove_woo_scripts'] ) ) {
+			$suggestions[] = array(
+				'title'  => __( 'Remove WooCommerce scripts on non-shop pages', 'beplus-performance-booster' ),
+				'detail' => __( 'WooCommerce loads its cart/checkout JS on every page by default. Dequeuing it on non-shop pages removes 80–120 KB of scripts from pages that have nothing to do with shopping.', 'beplus-performance-booster' ),
+				'action' => $tab_link( 'cleanup', __( 'Open Cleanup tab', 'beplus-performance-booster' ) ),
+				'impact' => 'medium',
+			);
+		}
+
+		if ( empty( $opts['remove_emoji'] ) ) {
+			$action = $quick_form( 'remove_emoji' );
+			if ( ! $cache_on ) {
+				$action .= $cache_note;
+			}
+			$suggestions[] = array(
+				'title'  => __( 'Remove emoji scripts', 'beplus-performance-booster' ),
+				'detail' => __( 'WordPress loads a JS+CSS pair to polyfill emoji on browsers that no longer need it. Removing saves ~10 KB and one HTTP request per page.', 'beplus-performance-booster' ),
+				'action' => $action,
+				'impact' => 'low',
+			);
+		}
+
+		if ( empty( $opts['remove_embed'] ) ) {
+			$action = $quick_form( 'remove_embed' );
+			if ( ! $cache_on ) {
+				$action .= $cache_note;
+			}
+			$suggestions[] = array(
+				'title'  => __( 'Remove oEmbed scripts', 'beplus-performance-booster' ),
+				'detail' => __( 'Removes wp-embed.min.js and the oEmbed REST route. Safe to remove unless your site embeds external WordPress posts — saves one HTTP request per page.', 'beplus-performance-booster' ),
+				'action' => $action,
+				'impact' => 'low',
+			);
+		}
+
+		if ( empty( $opts['html_minify'] ) ) {
+			$action = $quick_form( 'html_minify' );
+			if ( ! $cache_on ) {
+				$action .= $cache_note;
+			}
+			$suggestions[] = array(
+				'title'  => __( 'Minify HTML output', 'beplus-performance-booster' ),
+				'detail' => __( 'Collapses whitespace between HTML tags in the rendered page. A small per-request win that adds up across the whole site.', 'beplus-performance-booster' ),
+				'action' => $action,
+				'impact' => 'low',
+			);
+		}
+
+		// Sort suggestions: high → medium → low.
+		$impact_weight = array( 'high' => 0, 'medium' => 1, 'low' => 2 );
+		usort(
+			$suggestions,
+			static function ( $a, $b ) use ( $impact_weight ) {
+				$wa = isset( $impact_weight[ $a['impact'] ] ) ? $impact_weight[ $a['impact'] ] : 1;
+				$wb = isset( $impact_weight[ $b['impact'] ] ) ? $impact_weight[ $b['impact'] ] : 1;
+				return $wa - $wb;
+			}
+		);
+
 		$total = count( $errors ) + count( $warnings ) + count( $suggestions );
+
+		// Impact badge renderer.
+		$impact_badge = static function ( $level ) {
+			$map = array(
+				'high'   => array( 'class' => 'bepluspb-impact--high',   'label' => __( 'High impact', 'beplus-performance-booster' ) ),
+				'medium' => array( 'class' => 'bepluspb-impact--medium', 'label' => __( 'Medium impact', 'beplus-performance-booster' ) ),
+				'low'    => array( 'class' => 'bepluspb-impact--low',    'label' => __( 'Low impact', 'beplus-performance-booster' ) ),
+			);
+			if ( ! isset( $map[ $level ] ) ) {
+				return '';
+			}
+			return '<span class="bepluspb-impact-badge ' . esc_attr( $map[ $level ]['class'] ) . '">'
+				. esc_html( $map[ $level ]['label'] ) . '</span>';
+		};
 
 		// ---- Render -------------------------------------------------------------
 		?>
@@ -1952,9 +2534,7 @@ class BEPLUSPB_Admin {
 						<span class="bepluspb-rec-count"><?php echo esc_html( (string) $total ); ?></span>
 					<?php endif; ?>
 				</h2>
-				<p>
-					<?php esc_html_e( 'Targeted fixes and improvements to keep caching healthy and your site fast.', 'beplus-performance-booster' ); ?>
-				</p>
+				<p><?php esc_html_e( 'Targeted fixes and improvements to keep caching healthy and your site fast.', 'beplus-performance-booster' ); ?></p>
 			</div>
 			<div class="bepluspb-card-body">
 
@@ -1968,63 +2548,91 @@ class BEPLUSPB_Admin {
 					</div>
 				<?php else : ?>
 
+					<?php if ( ! empty( $errors ) ) : ?>
+						<div class="bepluspb-rec-section-header bepluspb-rec-section-header--error">
+							<span><?php esc_html_e( 'Errors', 'beplus-performance-booster' ); ?></span>
+							<span class="bepluspb-rec-section-count"><?php echo esc_html( (string) count( $errors ) ); ?></span>
+						</div>
+					<?php endif; ?>
+
 					<?php foreach ( $errors as $item ) : ?>
 					<div class="bepluspb-rec-item bepluspb-rec-item--error">
 						<span class="bepluspb-rec-icon" aria-hidden="true">⛔</span>
 						<div class="bepluspb-rec-text">
-							<strong><?php echo esc_html( $item['title'] ); ?></strong>
-							<p>
-								<?php
-								// $detail may contain pre-escaped HTML (e.g. <code>, <em>) built above.
-								echo wp_kses(
-									$item['detail'],
-									array(
-										'code' => array(),
-										'em'   => array(),
-										'strong' => array(),
-									)
-								);
-								?>
-							</p>
+							<div class="bepluspb-rec-title-row">
+								<strong><?php echo esc_html( $item['title'] ); ?></strong>
+								<?php if ( ! empty( $item['impact'] ) ) : ?>
+									<?php
+									// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- returned by internal helper, fully escaped inside.
+									echo $impact_badge( $item['impact'] );
+									?>
+								<?php endif; ?>
+							</div>
+							<p><?php echo wp_kses( $item['detail'], $allowed_detail ); ?></p>
 							<?php if ( ! empty( $item['action'] ) ) : ?>
-								<?php echo wp_kses( $item['action'], array( 'a' => array( 'href' => array(), 'class' => array() ) ) ); ?>
+								<div class="bepluspb-rec-actions">
+									<?php echo wp_kses( $item['action'], $allowed_action ); ?>
+								</div>
 							<?php endif; ?>
 						</div>
 					</div>
 					<?php endforeach; ?>
+
+					<?php if ( ! empty( $warnings ) ) : ?>
+						<div class="bepluspb-rec-section-header bepluspb-rec-section-header--warn">
+							<span><?php esc_html_e( 'Warnings', 'beplus-performance-booster' ); ?></span>
+							<span class="bepluspb-rec-section-count"><?php echo esc_html( (string) count( $warnings ) ); ?></span>
+						</div>
+					<?php endif; ?>
 
 					<?php foreach ( $warnings as $item ) : ?>
 					<div class="bepluspb-rec-item bepluspb-rec-item--warn">
 						<span class="bepluspb-rec-icon" aria-hidden="true">⚠️</span>
 						<div class="bepluspb-rec-text">
-							<strong><?php echo esc_html( $item['title'] ); ?></strong>
-							<p>
-								<?php
-								echo wp_kses(
-									$item['detail'],
-									array(
-										'code'   => array(),
-										'em'     => array(),
-										'strong' => array(),
-									)
-								);
-								?>
-							</p>
+							<div class="bepluspb-rec-title-row">
+								<strong><?php echo esc_html( $item['title'] ); ?></strong>
+								<?php if ( ! empty( $item['impact'] ) ) : ?>
+									<?php
+									// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- internal helper.
+									echo $impact_badge( $item['impact'] );
+									?>
+								<?php endif; ?>
+							</div>
+							<p><?php echo wp_kses( $item['detail'], $allowed_detail ); ?></p>
 							<?php if ( ! empty( $item['action'] ) ) : ?>
-								<?php echo wp_kses( $item['action'], array( 'a' => array( 'href' => array(), 'class' => array() ) ) ); ?>
+								<div class="bepluspb-rec-actions">
+									<?php echo wp_kses( $item['action'], $allowed_action ); ?>
+								</div>
 							<?php endif; ?>
 						</div>
 					</div>
 					<?php endforeach; ?>
 
+					<?php if ( ! empty( $suggestions ) ) : ?>
+						<div class="bepluspb-rec-section-header bepluspb-rec-section-header--tip">
+							<span><?php esc_html_e( 'Suggestions', 'beplus-performance-booster' ); ?></span>
+							<span class="bepluspb-rec-section-count"><?php echo esc_html( (string) count( $suggestions ) ); ?></span>
+						</div>
+					<?php endif; ?>
+
 					<?php foreach ( $suggestions as $item ) : ?>
 					<div class="bepluspb-rec-item bepluspb-rec-item--tip">
 						<span class="bepluspb-rec-icon" aria-hidden="true">💡</span>
 						<div class="bepluspb-rec-text">
-							<strong><?php echo esc_html( $item['title'] ); ?></strong>
+							<div class="bepluspb-rec-title-row">
+								<strong><?php echo esc_html( $item['title'] ); ?></strong>
+								<?php if ( ! empty( $item['impact'] ) ) : ?>
+									<?php
+									// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- internal helper.
+									echo $impact_badge( $item['impact'] );
+									?>
+								<?php endif; ?>
+							</div>
 							<p><?php echo esc_html( $item['detail'] ); ?></p>
 							<?php if ( ! empty( $item['action'] ) ) : ?>
-								<?php echo wp_kses( $item['action'], array( 'a' => array( 'href' => array(), 'class' => array() ) ) ); ?>
+								<div class="bepluspb-rec-actions">
+									<?php echo wp_kses( $item['action'], $allowed_action ); ?>
+								</div>
 							<?php endif; ?>
 						</div>
 					</div>
@@ -2232,6 +2840,363 @@ gzip_min_length 1024;'
 		<?php
 	}
 
+	/**
+	 * Render the "Object Cache" tab — Redis / Memcached persistent cache settings.
+	 *
+	 * The settings fields (driver, host, port, etc.) are inside the main
+	 * settings form so they are saved with the global Save Settings button.
+	 * The Install/Remove Drop-in buttons use nonce-signed admin-post.php URLs
+	 * (GET-based, like WP core's activate/deactivate plugin links) so they
+	 * work without nested <form> tags.
+	 *
+	 * @param array $opts Current option values.
+	 */
+	private static function render_section_object_cache( $opts ) {
+		$status        = BEPLUSPB_Object_Cache::get_status();
+		$dropin_active = $status['dropin_installed'];
+		$driver        = isset( $opts['object_cache_driver'] ) ? $opts['object_cache_driver'] : 'redis';
+
+		// Whether a different (non-Beplus) drop-in already exists.
+		$alien_dropin = file_exists( WP_CONTENT_DIR . '/object-cache.php' ) && ! $dropin_active;
+		?>
+
+		<!-- Settings card -->
+		<div class="bepluspb-card">
+			<div class="bepluspb-card-header">
+				<h2><?php esc_html_e( 'Object Cache', 'beplus-performance-booster' ); ?></h2>
+				<p><?php esc_html_e( 'Persist WordPress object cache to Redis or Memcached to reduce database queries and speed up dynamic pages.', 'beplus-performance-booster' ); ?></p>
+			</div>
+			<div class="bepluspb-card-body">
+
+				<!-- Enable Object Cache -->
+				<div class="bepluspb-form-row">
+					<div class="bepluspb-form-row-label">
+						<label for="bepluspb_object_cache_enabled"><?php esc_html_e( 'Enable Object Cache', 'beplus-performance-booster' ); ?></label>
+					</div>
+					<div class="bepluspb-form-row-field">
+						<label class="bepluspb-check-label">
+							<input type="checkbox" id="bepluspb_object_cache_enabled"
+								name="<?php echo esc_attr( BEPLUSPB_OPTIONS_KEY ); ?>[object_cache_enabled]" value="1"
+								<?php checked( $opts['object_cache_enabled'], 1 ); ?>>
+							<span class="bepluspb-check-text"><?php esc_html_e( 'Enable persistent object cache via Redis or Memcached.', 'beplus-performance-booster' ); ?></span>
+						</label>
+						<p class="description"><?php esc_html_e( 'The drop-in must be installed (see below) for this to take effect.', 'beplus-performance-booster' ); ?></p>
+					</div>
+				</div>
+
+				<!-- Driver -->
+				<div class="bepluspb-form-row">
+					<div class="bepluspb-form-row-label">
+						<label for="bepluspb_object_cache_driver"><?php esc_html_e( 'Driver', 'beplus-performance-booster' ); ?></label>
+					</div>
+					<div class="bepluspb-form-row-field">
+						<select id="bepluspb_object_cache_driver"
+							name="<?php echo esc_attr( BEPLUSPB_OPTIONS_KEY ); ?>[object_cache_driver]">
+							<option value="redis" <?php selected( $driver, 'redis' ); ?>><?php esc_html_e( 'Redis', 'beplus-performance-booster' ); ?></option>
+							<option value="memcached" <?php selected( $driver, 'memcached' ); ?>><?php esc_html_e( 'Memcached', 'beplus-performance-booster' ); ?></option>
+						</select>
+						<p class="description"><?php esc_html_e( 'Requires the corresponding PHP extension (Redis or Memcached).', 'beplus-performance-booster' ); ?></p>
+					</div>
+				</div>
+
+				<!-- Host -->
+				<div class="bepluspb-form-row">
+					<div class="bepluspb-form-row-label">
+						<label for="bepluspb_object_cache_host"><?php esc_html_e( 'Host', 'beplus-performance-booster' ); ?></label>
+					</div>
+					<div class="bepluspb-form-row-field">
+						<input type="text" id="bepluspb_object_cache_host"
+							name="<?php echo esc_attr( BEPLUSPB_OPTIONS_KEY ); ?>[object_cache_host]"
+							value="<?php echo esc_attr( $opts['object_cache_host'] ); ?>"
+							class="regular-text code"
+							placeholder="127.0.0.1">
+					</div>
+				</div>
+
+				<!-- Port -->
+				<div class="bepluspb-form-row">
+					<div class="bepluspb-form-row-label">
+						<label for="bepluspb_object_cache_port"><?php esc_html_e( 'Port', 'beplus-performance-booster' ); ?></label>
+					</div>
+					<div class="bepluspb-form-row-field">
+						<input type="number" id="bepluspb_object_cache_port"
+							name="<?php echo esc_attr( BEPLUSPB_OPTIONS_KEY ); ?>[object_cache_port]"
+							value="<?php echo esc_attr( $opts['object_cache_port'] ); ?>"
+							class="small-text"
+							min="1" max="65535">
+						<p class="description"><?php esc_html_e( 'Default: 6379 (Redis), 11211 (Memcached).', 'beplus-performance-booster' ); ?></p>
+					</div>
+				</div>
+
+				<!-- Password — Redis only -->
+				<div class="bepluspb-form-row" id="bepluspb-oc-password-row"<?php echo ( 'memcached' === $driver ) ? ' style="display:none;"' : ''; ?>>
+					<div class="bepluspb-form-row-label">
+						<label for="bepluspb_object_cache_password"><?php esc_html_e( 'Password', 'beplus-performance-booster' ); ?></label>
+						<p class="bepluspb-row-desc"><?php esc_html_e( 'Redis AUTH only.', 'beplus-performance-booster' ); ?></p>
+					</div>
+					<div class="bepluspb-form-row-field">
+						<input type="password" id="bepluspb_object_cache_password"
+							name="<?php echo esc_attr( BEPLUSPB_OPTIONS_KEY ); ?>[object_cache_password]"
+							value="<?php echo esc_attr( $opts['object_cache_password'] ); ?>"
+							class="regular-text"
+							autocomplete="new-password">
+						<p class="description"><?php esc_html_e( 'Leave blank if your Redis server does not require authentication.', 'beplus-performance-booster' ); ?></p>
+					</div>
+				</div>
+
+				<!-- DB Index — Redis only -->
+				<div class="bepluspb-form-row" id="bepluspb-oc-db-row"<?php echo ( 'memcached' === $driver ) ? ' style="display:none;"' : ''; ?>>
+					<div class="bepluspb-form-row-label">
+						<label for="bepluspb_object_cache_db"><?php esc_html_e( 'DB Index', 'beplus-performance-booster' ); ?></label>
+						<p class="bepluspb-row-desc"><?php esc_html_e( 'Redis only.', 'beplus-performance-booster' ); ?></p>
+					</div>
+					<div class="bepluspb-form-row-field">
+						<input type="number" id="bepluspb_object_cache_db"
+							name="<?php echo esc_attr( BEPLUSPB_OPTIONS_KEY ); ?>[object_cache_db]"
+							value="<?php echo esc_attr( $opts['object_cache_db'] ); ?>"
+							class="small-text"
+							min="0" max="15">
+						<p class="description"><?php esc_html_e( 'Redis database index (0–15). Default: 0.', 'beplus-performance-booster' ); ?></p>
+					</div>
+				</div>
+
+				<!-- Persistent Connection -->
+				<div class="bepluspb-form-row">
+					<div class="bepluspb-form-row-label">
+						<label for="bepluspb_object_cache_persistent"><?php esc_html_e( 'Persistent Connection', 'beplus-performance-booster' ); ?></label>
+					</div>
+					<div class="bepluspb-form-row-field">
+						<label class="bepluspb-check-label">
+							<input type="checkbox" id="bepluspb_object_cache_persistent"
+								name="<?php echo esc_attr( BEPLUSPB_OPTIONS_KEY ); ?>[object_cache_persistent]" value="1"
+								<?php checked( $opts['object_cache_persistent'], 1 ); ?>>
+							<span class="bepluspb-check-text"><?php esc_html_e( 'Use a persistent connection (pconnect for Redis). Reuses the connection across PHP-FPM requests.', 'beplus-performance-booster' ); ?></span>
+						</label>
+					</div>
+				</div>
+
+				<!-- Global Groups -->
+				<div class="bepluspb-form-row">
+					<div class="bepluspb-form-row-label">
+						<label for="bepluspb_object_cache_global_groups"><?php esc_html_e( 'Global Groups', 'beplus-performance-booster' ); ?></label>
+						<p class="bepluspb-row-desc"><?php esc_html_e( 'One group per line.', 'beplus-performance-booster' ); ?></p>
+					</div>
+					<div class="bepluspb-form-row-field">
+						<textarea id="bepluspb_object_cache_global_groups"
+							name="<?php echo esc_attr( BEPLUSPB_OPTIONS_KEY ); ?>[object_cache_global_groups]"
+							rows="5" class="large-text code"><?php echo esc_textarea( $opts['object_cache_global_groups'] ); ?></textarea>
+						<p class="description"><?php esc_html_e( 'Groups shared across all blogs on a Multisite install — cached without a blog-ID prefix.', 'beplus-performance-booster' ); ?></p>
+					</div>
+				</div>
+
+				<!-- Non-Persistent Groups -->
+				<div class="bepluspb-form-row">
+					<div class="bepluspb-form-row-label">
+						<label for="bepluspb_object_cache_non_persistent_groups"><?php esc_html_e( 'Non-Persistent Groups', 'beplus-performance-booster' ); ?></label>
+						<p class="bepluspb-row-desc"><?php esc_html_e( 'One group per line.', 'beplus-performance-booster' ); ?></p>
+					</div>
+					<div class="bepluspb-form-row-field">
+						<textarea id="bepluspb_object_cache_non_persistent_groups"
+							name="<?php echo esc_attr( BEPLUSPB_OPTIONS_KEY ); ?>[object_cache_non_persistent_groups]"
+							rows="4" class="large-text code"><?php echo esc_textarea( $opts['object_cache_non_persistent_groups'] ); ?></textarea>
+						<p class="description"><?php esc_html_e( 'Groups cached only in memory for the current request and never written to Redis/Memcached.', 'beplus-performance-booster' ); ?></p>
+					</div>
+				</div>
+
+			</div>
+		</div>
+
+		<!-- Connection Status & Drop-in card -->
+		<div class="bepluspb-card">
+			<div class="bepluspb-card-header">
+				<h2><?php esc_html_e( 'Connection Status &amp; Drop-in', 'beplus-performance-booster' ); ?></h2>
+			</div>
+			<div class="bepluspb-card-body">
+
+				<!-- Drop-in status row -->
+				<div class="bepluspb-form-row">
+					<div class="bepluspb-form-row-label">
+						<?php esc_html_e( 'Drop-in', 'beplus-performance-booster' ); ?>
+					</div>
+					<div class="bepluspb-form-row-field">
+						<?php if ( $dropin_active ) : ?>
+							<span class="bepluspb-status-badge bepluspb-status-ok"><?php esc_html_e( 'Installed', 'beplus-performance-booster' ); ?></span>
+							<p class="description"><code><?php echo esc_html( WP_CONTENT_DIR . '/object-cache.php' ); ?></code></p>
+						<?php elseif ( $alien_dropin ) : ?>
+							<span class="bepluspb-status-badge bepluspb-status-warn"><?php esc_html_e( 'Different drop-in present', 'beplus-performance-booster' ); ?></span>
+						<?php else : ?>
+							<span class="bepluspb-status-badge bepluspb-status-error"><?php esc_html_e( 'Not installed', 'beplus-performance-booster' ); ?></span>
+						<?php endif; ?>
+					</div>
+				</div>
+
+				<!-- PHP extension status row -->
+				<div class="bepluspb-form-row">
+					<div class="bepluspb-form-row-label">
+						<?php esc_html_e( 'PHP Extension', 'beplus-performance-booster' ); ?>
+					</div>
+					<div class="bepluspb-form-row-field">
+						<?php if ( $status['extension_available'] ) : ?>
+							<span class="bepluspb-status-badge bepluspb-status-ok">
+								<?php
+								printf(
+									/* translators: %s: driver name */
+									esc_html__( '%s available', 'beplus-performance-booster' ),
+									esc_html( ucfirst( $status['driver'] ) )
+								);
+								?>
+							</span>
+						<?php else : ?>
+							<span class="bepluspb-status-badge bepluspb-status-error">
+								<?php
+								printf(
+									/* translators: %s: driver name */
+									esc_html__( 'PHP %s extension not found', 'beplus-performance-booster' ),
+									esc_html( ucfirst( $status['driver'] ) )
+								);
+								?>
+							</span>
+						<?php endif; ?>
+					</div>
+				</div>
+
+				<!-- Test Connection row -->
+				<div class="bepluspb-form-row">
+					<div class="bepluspb-form-row-label">
+						<?php esc_html_e( 'Connection Test', 'beplus-performance-booster' ); ?>
+					</div>
+					<div class="bepluspb-form-row-field">
+						<button type="button" class="button button-secondary" id="bepluspb-oc-test-btn">
+							<?php esc_html_e( 'Test Connection', 'beplus-performance-booster' ); ?>
+						</button>
+						<div id="bepluspb-oc-test-result" style="margin-top:6px;display:none;"></div>
+						<p class="description"><?php esc_html_e( 'Tests the current Host / Port / Password / DB values without saving.', 'beplus-performance-booster' ); ?></p>
+					</div>
+				</div>
+
+				<!-- Drop-in Install / Remove row -->
+				<div class="bepluspb-form-row">
+					<div class="bepluspb-form-row-label">
+						<?php esc_html_e( 'Drop-in Actions', 'beplus-performance-booster' ); ?>
+					</div>
+					<div class="bepluspb-form-row-field">
+						<?php if ( $alien_dropin ) : ?>
+							<div class="notice notice-warning bepluspb-notice-warning inline" style="margin:0 0 10px;">
+								<p><?php esc_html_e( 'A different object-cache drop-in is already installed. Remove it manually before installing the Beplus Performance Booster drop-in.', 'beplus-performance-booster' ); ?></p>
+							</div>
+						<?php else : ?>
+							<button type="button" class="button button-primary" id="bepluspb-oc-install-btn">
+								<?php esc_html_e( 'Install Drop-in', 'beplus-performance-booster' ); ?>
+							</button>
+							&nbsp;
+							<button type="button" class="button" id="bepluspb-oc-remove-btn">
+								<?php esc_html_e( 'Remove Drop-in', 'beplus-performance-booster' ); ?>
+							</button>
+							<span id="bepluspb-oc-dropin-result" style="margin-left:10px;"></span>
+							<p class="description" style="margin-top:6px;">
+								<?php
+								printf(
+									/* translators: %s: target file path */
+									esc_html__( 'Install copies the bundled drop-in to %s.', 'beplus-performance-booster' ),
+									esc_html( WP_CONTENT_DIR . '/object-cache.php' )
+								);
+								?>
+							</p>
+						<?php endif; ?>
+					</div>
+				</div>
+
+			</div>
+		</div>
+
+		<script>
+		(function(){
+			// Values rendered directly by PHP so they are available immediately
+			// (the external admin-js loads in the footer, after this inline script runs).
+			var ajaxUrl      = '<?php echo esc_url( admin_url( 'admin-ajax.php' ) ); ?>';
+			var testNonce    = '<?php echo esc_js( wp_create_nonce( 'bepluspb_test_oc' ) ); ?>';
+			var installNonce = '<?php echo esc_js( wp_create_nonce( 'bepluspb_install_oc_dropin' ) ); ?>';
+			var removeNonce  = '<?php echo esc_js( wp_create_nonce( 'bepluspb_remove_oc_dropin' ) ); ?>';
+			var confirmMsg   = '<?php echo esc_js( __( 'Remove the object-cache drop-in?', 'beplus-performance-booster' ) ); ?>';
+
+			// Show/hide Redis-only rows when driver changes.
+			var driverSel = document.getElementById('bepluspb_object_cache_driver');
+			if ( driverSel ) {
+				driverSel.addEventListener('change', function(){
+					var isRedis = ('redis' === this.value);
+					['bepluspb-oc-password-row', 'bepluspb-oc-db-row'].forEach(function(id){
+						var el = document.getElementById(id);
+						if ( el ) { el.style.display = isRedis ? '' : 'none'; }
+					});
+					var portField = document.getElementById('bepluspb_object_cache_port');
+					if ( portField ) { portField.value = isRedis ? '6379' : '11211'; }
+				});
+			}
+
+			// Test connection via AJAX.
+			var testBtn    = document.getElementById('bepluspb-oc-test-btn');
+			var testResult = document.getElementById('bepluspb-oc-test-result');
+			if ( testBtn && testResult ) {
+				testBtn.addEventListener('click', function(){
+					testResult.style.display = '';
+					testResult.style.color   = '';
+					testResult.textContent   = 'Testing…';
+					var data = new FormData();
+					data.append('action',   'bepluspb_test_oc_connection');
+					data.append('nonce',    testNonce);
+					data.append('driver',   document.getElementById('bepluspb_object_cache_driver').value);
+					data.append('host',     document.getElementById('bepluspb_object_cache_host').value);
+					data.append('port',     document.getElementById('bepluspb_object_cache_port').value);
+					var pwdEl = document.getElementById('bepluspb_object_cache_password');
+					data.append('password', pwdEl ? pwdEl.value : '');
+					var dbEl  = document.getElementById('bepluspb_object_cache_db');
+					data.append('db',       dbEl ? dbEl.value : '0');
+					fetch(ajaxUrl, { method: 'POST', body: data })
+						.then(function(r){ return r.json(); })
+						.then(function(res){
+							testResult.style.color = res.success ? '#46b450' : '#dc3232';
+							testResult.textContent = (res.data && res.data.message) ? res.data.message : '—';
+						})
+						.catch(function(){ testResult.textContent = 'Request failed.'; });
+				});
+			}
+
+			// Helper: send a drop-in AJAX request.
+			function dropinAction(action, nonce, label, resultEl) {
+				resultEl.style.color  = '';
+				resultEl.textContent  = label;
+				var data = new FormData();
+				data.append('action', action);
+				data.append('nonce',  nonce);
+				fetch(ajaxUrl, { method: 'POST', body: data })
+					.then(function(r){ return r.json(); })
+					.then(function(res){
+						resultEl.style.color = res.success ? '#46b450' : '#dc3232';
+						resultEl.textContent = (res.data && res.data.message) ? res.data.message : '—';
+					})
+					.catch(function(){ resultEl.textContent = 'Request failed.'; });
+			}
+
+			var dropinResult = document.getElementById('bepluspb-oc-dropin-result');
+			var installBtn   = document.getElementById('bepluspb-oc-install-btn');
+			var removeBtn    = document.getElementById('bepluspb-oc-remove-btn');
+
+			if ( installBtn && dropinResult ) {
+				installBtn.addEventListener('click', function(){
+					dropinAction('bepluspb_install_oc_dropin', installNonce, 'Installing…', dropinResult);
+				});
+			}
+			if ( removeBtn && dropinResult ) {
+				removeBtn.addEventListener('click', function(){
+					if ( ! confirm( confirmMsg ) ) { return; }
+					dropinAction('bepluspb_remove_oc_dropin', removeNonce, 'Removing…', dropinResult);
+				});
+			}
+		}());
+		</script>
+		<?php
+	}
+
 	// =========================================================================
 	// Admin bar
 	// =========================================================================
@@ -2419,7 +3384,21 @@ gzip_min_length 1024;'
 		$option = isset( $_POST['bepluspb_option'] ) ? sanitize_key( wp_unslash( $_POST['bepluspb_option'] ) ) : '';
 
 		// Validate that this is an allowed option key.
-		$allowed = array( 'lazy_load', 'minify_css_files', 'minify_js_files', 'js_defer', 'remove_emoji', 'css_minify', 'cache_headers' );
+		$allowed = array(
+			'cache_enabled',
+			'lazy_load',
+			'minify_css_files',
+			'minify_js_files',
+			'js_defer',
+			'js_delay',
+			'remove_emoji',
+			'remove_embed',
+			'remove_block_css',
+			'html_minify',
+			'css_minify',
+			'cache_headers',
+			'object_cache_enabled',
+		);
 		if ( ! in_array( $option, $allowed, true ) ) {
 			wp_die( esc_html__( 'Invalid option key.', 'beplus-performance-booster' ) );
 		}
@@ -2436,11 +3415,17 @@ gzip_min_length 1024;'
 		update_option( BEPLUSPB_OPTIONS_KEY, $saved );
 		bepluspb_flush_options_cache();
 
-		// FC-1: When the browser-cache option is quick-enabled via the Dashboard,
-		// the Settings API sanitize_options() callback is not invoked, so we must
-		// trigger .htaccess rule injection manually here.
+		// FC-1: When the browser-cache option is quick-enabled, the Settings API
+		// sanitize callback is not invoked — inject .htaccess rules manually.
 		if ( 'cache_headers' === $option ) {
 			BEPLUSPB_Htaccess::add_rules();
+		}
+
+		// FC-2: When object cache is quick-enabled, persist the config file so the
+		// drop-in can read settings without WordPress being fully loaded.
+		if ( 'object_cache_enabled' === $option ) {
+			$full_opts = bepluspb_get_options();
+			BEPLUSPB_Object_Cache::write_config( $full_opts );
 		}
 
 		$redirect = add_query_arg(
@@ -2451,6 +3436,66 @@ gzip_min_length 1024;'
 			admin_url( 'options-general.php' )
 		);
 		wp_safe_redirect( $redirect );
+		exit;
+	}
+
+	/**
+	 * Handle POST: enable all recommended options at once.
+	 */
+	public static function handle_enable_all_recommended() {
+		check_admin_referer( 'bepluspb_enable_all_recommended' );
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( esc_html__( 'You do not have permission to perform this action.', 'beplus-performance-booster' ) );
+		}
+
+		// When ?bepluspb_safe_only=1 is present, skip options flagged as risky
+		// with page builders (builder_caution = true).
+		$safe_only = isset( $_GET['bepluspb_safe_only'] ) && '1' === sanitize_key( $_GET['bepluspb_safe_only'] ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- already verified above via check_admin_referer.
+
+		// All options that can be batch-enabled, keyed by option name.
+		// builder_caution = true → skipped when safe_only mode is active.
+		$all_options = array(
+			'lazy_load'        => array( 'builder_caution' => false ),
+			'cache_headers'    => array( 'builder_caution' => false ),
+			'minify_css_files' => array( 'builder_caution' => false ),
+			'remove_emoji'     => array( 'builder_caution' => false ),
+			'remove_embed'     => array( 'builder_caution' => false ),
+			'html_minify'      => array( 'builder_caution' => true ),
+			'js_defer'         => array( 'builder_caution' => true ),
+			'js_delay'         => array( 'builder_caution' => true ),
+			'minify_js_files'  => array( 'builder_caution' => true ),
+		);
+
+		$htaccess_writable = BEPLUSPB_Htaccess::is_writable();
+
+		$saved = get_option( BEPLUSPB_OPTIONS_KEY, array() );
+		if ( ! is_array( $saved ) ) {
+			$saved = array();
+		}
+
+		foreach ( $all_options as $key => $meta ) {
+			// Skip builder-caution options in safe mode.
+			if ( $safe_only && ! empty( $meta['builder_caution'] ) ) {
+				continue;
+			}
+			// Skip if prerequisite is not met.
+			if ( 'cache_headers' === $key && ! $htaccess_writable ) {
+				continue;
+			}
+			$saved[ $key ] = 1;
+		}
+
+		update_option( BEPLUSPB_OPTIONS_KEY, $saved );
+		bepluspb_flush_options_cache();
+
+		// Trigger .htaccess rules if cache_headers was just enabled.
+		if ( $htaccess_writable && empty( $safe_only ) || ( $htaccess_writable && ! empty( $saved['cache_headers'] ) ) ) {
+			BEPLUSPB_Htaccess::add_rules();
+		}
+
+		$param = $safe_only ? 'bepluspb_safe_enabled' : 'bepluspb_all_enabled';
+		wp_safe_redirect( admin_url( 'options-general.php?page=beplus-performance-booster&' . $param . '=1' ) );
 		exit;
 	}
 
@@ -2643,6 +3688,78 @@ gzip_min_length 1024;'
 			update_post_meta( $post_id, '_bepluspb_disable_cache', 1 );
 		} else {
 			delete_post_meta( $post_id, '_bepluspb_disable_cache' );
+		}
+	}
+
+	// =========================================================================
+	// Object Cache AJAX / POST handlers
+	// =========================================================================
+
+	/**
+	 * AJAX: Test object cache connection.
+	 */
+	public static function handle_ajax_test_oc() {
+		check_ajax_referer( 'bepluspb_test_oc', 'nonce' );
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( array( 'message' => __( 'Permission denied.', 'beplus-performance-booster' ) ) );
+		}
+
+		$cfg = array(
+			'driver'   => isset( $_POST['driver'] ) ? sanitize_text_field( wp_unslash( $_POST['driver'] ) ) : 'redis',
+			'host'     => isset( $_POST['host'] ) ? sanitize_text_field( wp_unslash( $_POST['host'] ) ) : '127.0.0.1',
+			'port'     => isset( $_POST['port'] ) ? absint( $_POST['port'] ) : 6379,
+			'password' => isset( $_POST['password'] ) ? sanitize_text_field( wp_unslash( $_POST['password'] ) ) : '',
+			'db'       => isset( $_POST['db'] ) ? absint( $_POST['db'] ) : 0,
+		);
+
+		$result = BEPLUSPB_Object_Cache::test_connection( $cfg );
+
+		if ( $result['success'] ) {
+			wp_send_json_success( $result );
+		} else {
+			wp_send_json_error( $result );
+		}
+	}
+
+	/**
+	 * AJAX: Install object cache drop-in.
+	 */
+	public static function handle_ajax_install_oc() {
+		check_ajax_referer( 'bepluspb_install_oc_dropin', 'nonce' );
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( array( 'message' => __( 'Permission denied.', 'beplus-performance-booster' ) ), 403 );
+		}
+
+		// Write config before installing so the drop-in boots with the correct settings.
+		BEPLUSPB_Object_Cache::write_config( bepluspb_get_options() );
+
+		$result = BEPLUSPB_Object_Cache::install_dropin();
+
+		if ( $result['success'] ) {
+			wp_send_json_success( $result );
+		} else {
+			wp_send_json_error( $result );
+		}
+	}
+
+	/**
+	 * AJAX: Remove object cache drop-in.
+	 */
+	public static function handle_ajax_remove_oc() {
+		check_ajax_referer( 'bepluspb_remove_oc_dropin', 'nonce' );
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( array( 'message' => __( 'Permission denied.', 'beplus-performance-booster' ) ), 403 );
+		}
+
+		$result = BEPLUSPB_Object_Cache::uninstall_dropin();
+
+		if ( $result['success'] ) {
+			wp_send_json_success( $result );
+		} else {
+			wp_send_json_error( $result );
 		}
 	}
 }

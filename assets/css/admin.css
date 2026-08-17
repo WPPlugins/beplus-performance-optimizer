@@ -671,6 +671,12 @@
 	border: 1px solid #dcdcde;
 }
 
+.bepluspb-status-badge.locked {
+	background: #fef8e7;
+	color: #8a6400;
+	border: 1px solid #f0d97a;
+}
+
 .bepluspb-status-check {
 	color: #00a32a;
 	font-size: 18px;
@@ -687,6 +693,67 @@
 	line-height: 1.6 !important;
 	font-weight: 500 !important;
 	border-radius: 4px !important;
+}
+
+.bepluspb-quick-enable-btn--caution {
+	border-color: #dba617 !important;
+	color: #8a6400 !important;
+}
+
+/* ---- Builder detection notice ------------------------------------------ */
+
+.bepluspb-builder-notice {
+	display: flex;
+	gap: 8px;
+	align-items: flex-start;
+	padding: 10px 16px;
+	border-bottom: 1px solid #f0dca7;
+	background: #fefbf0;
+	font-size: 13px;
+	color: #614200;
+}
+
+.bepluspb-builder-notice .dashicons {
+	flex: 0 0 auto;
+	color: #dba617;
+	margin-top: 1px;
+}
+
+/* ---- Rec actions bar (Enable Safe / Enable All buttons row) ------------- */
+
+.bepluspb-rec-actions-bar {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 12px 16px;
+	border-bottom: 1px solid #f0f0f1;
+	background: #fafbfc;
+}
+
+.bepluspb-enable-all-advanced {
+	color: #6c7378 !important;
+}
+
+/* ---- Caution row in rec table ------------------------------------------ */
+
+.bepluspb-rec-row--caution td:first-child {
+	color: #614200;
+}
+
+.bepluspb-caution-badge {
+	display: inline-block;
+	margin-left: 4px;
+	font-size: 13px;
+	cursor: help;
+	vertical-align: middle;
+}
+
+.bepluspb-caution-tip {
+	display: block;
+	margin-top: 2px;
+	font-size: 11px;
+	color: #8a6400;
+	font-weight: 400;
 }
 
 /* =============================================================================
@@ -1135,6 +1202,120 @@
 
 .bepluspb-rec-link:hover {
 	text-decoration: underline;
+}
+
+/* ---- Section header (Errors / Warnings / Suggestions divider) ------------ */
+
+.bepluspb-rec-section-header {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 0 4px;
+	margin: 12px 0 6px;
+	font-size: 11px;
+	font-weight: 700;
+	text-transform: uppercase;
+	letter-spacing: 0.06em;
+	color: #50575e;
+	border-top: 1px solid #e2e4e7;
+}
+
+.bepluspb-rec-section-header:first-child {
+	margin-top: 0;
+	border-top: none;
+}
+
+.bepluspb-rec-section-header--error { color: #d63638; }
+.bepluspb-rec-section-header--warn  { color: #996800; }
+.bepluspb-rec-section-header--tip   { color: #2271b1; }
+
+.bepluspb-rec-section-count {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 18px;
+	height: 18px;
+	padding: 0 5px;
+	border-radius: 9px;
+	font-size: 10px;
+	font-weight: 700;
+	line-height: 1;
+	color: #fff;
+	background: #787c82;
+}
+
+.bepluspb-rec-section-header--error .bepluspb-rec-section-count { background: #d63638; }
+.bepluspb-rec-section-header--warn  .bepluspb-rec-section-count { background: #dba617; }
+.bepluspb-rec-section-header--tip   .bepluspb-rec-section-count { background: #2271b1; }
+
+/* ---- Title row: title + impact badge on same line ----------------------- */
+
+.bepluspb-rec-title-row {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin-bottom: 3px;
+}
+
+.bepluspb-rec-title-row strong {
+	display: inline;  /* override the block set on .bepluspb-rec-text strong */
+	margin-bottom: 0;
+}
+
+/* ---- Impact badge ------------------------------------------------------- */
+
+.bepluspb-impact-badge {
+	display: inline-block;
+	padding: 1px 7px;
+	border-radius: 10px;
+	font-size: 10px;
+	font-weight: 600;
+	letter-spacing: 0.03em;
+	text-transform: uppercase;
+	white-space: nowrap;
+	line-height: 1.6;
+}
+
+.bepluspb-impact--high {
+	background: #fde8e8;
+	color: #d63638;
+	border: 1px solid #f3c5c6;
+}
+
+.bepluspb-impact--medium {
+	background: #fef8e7;
+	color: #8a6400;
+	border: 1px solid #f0d97a;
+}
+
+.bepluspb-impact--low {
+	background: #f0f6fb;
+	color: #2271b1;
+	border: 1px solid #c5dcf2;
+}
+
+/* ---- Quick-enable inline form ------------------------------------------ */
+
+.bepluspb-rec-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	margin-top: 6px;
+}
+
+.bepluspb-rec-quick-form {
+	display: inline-block;
+}
+
+.bepluspb-rec-quick-form .button {
+	vertical-align: middle;
+}
+
+.bepluspb-rec-actions small {
+	color: #787c82;
+	font-size: 11px;
 }
 
 /* Two-column grid — collapses to single column on narrow screens */

@@ -3,7 +3,7 @@ Contributors: bearsthemes, minhphamit
 Tags: performance, lazy load, cache, minify, optimization
 Requires at least: 5.0
 Tested up to: 7.0
-Stable tag: 1.0.3
+Stable tag: 1.0.4
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -351,7 +351,7 @@ a WordPress and Shopify development studio with 10+
 years of experience building themes and plugins for
 nonprofits and eCommerce brands.
 
-Learn more at [beplusthemes.com](https://beplusthemes.com/).
+Learn more at [beplusthemes.com](https://beplusthemes.com/)..
 
 == Installation ==
 
@@ -393,7 +393,7 @@ injected `.htaccess` rules, every file in `uploads/bepluspb-cache/`, and the
 `_bepluspb_disable_cache` post meta from every post.
 
 = Who develops this plugin? =
-This plugin is developed and maintained by BePlus, a WordPress and Shopify development studio. You can learn more about our work at [beplusthemes.com](https://beplusthemes.com/).
+This plugin is developed and maintained by BePlus, a WordPress and Shopify development studio. You can learn more about our work at [beplusthemes.com](https://beplusthemes.com/)..
 
 == Screenshots ==
 
@@ -403,6 +403,17 @@ This plugin is developed and maintained by BePlus, a WordPress and Shopify devel
 4. **Admin bar panel** — Cache size and file count, colour-coded status dot, one-click Clear Cache button.
 
 == Changelog ==
+
+= 1.0.4 =
+* Added Object Cache support: persistent caching via Redis or Memcached with a WP drop-in (wp-content/object-cache.php).
+* New "Object Cache" settings tab: driver selection (Redis/Memcached), host/port, Redis AUTH password, Redis DB index, persistent connection, global groups, non-persistent groups.
+* Connection test button with live AJAX result.
+* Install/Remove drop-in buttons directly from the settings page.
+* Config file (.bepluspb_oc.json) written to wp-content for zero-overhead bootstrap by the drop-in.
+* Uninstall script now removes the object-cache drop-in and config file.
+* Added "⚡ Enable All Recommended" button to the Dashboard tab — activates all recommended settings in one click (skips settings that require manual prerequisites, e.g. htaccess not writable).
+* Status tab now includes a "PHP Extensions" panel showing availability of Redis, Memcached, OPcache, cURL, GD/ImageMagick, mbstring, OpenSSL, zlib, and intl.
+* Recommendations panel overhauled: items now carry High / Medium / Low impact badges, section headers with per-group counts (Errors / Warnings / Suggestions), inline "Enable now" quick-action buttons for each applicable suggestion, suggestions shown regardless of master cache state, and 5 new recommendation checks (OPcache inactive, PHP 8.0+ upgrade, Object Cache extension available, WooCommerce scripts on non-shop pages, remove oEmbed scripts).
 
 = 1.0.3 =
 * Added QUIC.cloud (or any pull-zone) CDN support: new "CDN" settings tab rewrites enqueued CSS/JS, media library images (incl. srcset), and matching content/widget URLs to a configured CDN domain.
@@ -435,6 +446,9 @@ This plugin is developed and maintained by BePlus, a WordPress and Shopify devel
 * Uninstall script cleans up all options, rules, cache files, and post meta.
 
 == Upgrade Notice ==
+
+= 1.0.4 =
+New Object Cache tab, "Enable All Recommended" button, and PHP Extensions panel in Status. Object cache is off by default — install the drop-in from the settings page to activate.
 
 = 1.0.3 =
 New CDN tab: rewrite static-asset URLs to a QUIC.cloud (or other) CDN domain. Off by default — no upgrade steps required.
