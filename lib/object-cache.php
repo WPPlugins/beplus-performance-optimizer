@@ -18,7 +18,7 @@ defined( 'WPINC' ) || exit;
 // Load configuration written by the plugin on settings save.
 // ---------------------------------------------------------------------------
 
-$bepluspb_oc_cfg = array(
+$_bepluspb_oc_cfg = array(
 	'enabled'              => false,
 	'driver'               => 'redis',
 	'host'                 => '127.0.0.1',
@@ -30,24 +30,26 @@ $bepluspb_oc_cfg = array(
 	'non_persistent_groups' => array( 'comment', 'counts', 'plugins' ),
 );
 
-$bepluspb_oc_config_file = defined( 'WP_CONTENT_DIR' ) ? WP_CONTENT_DIR . '/.bepluspb_oc.json' : '';
+$_bepluspb_oc_config_file = defined( 'WP_CONTENT_DIR' ) ? WP_CONTENT_DIR . '/.bepluspb_oc.json' : '';
 
-if ( $bepluspb_oc_config_file && file_exists( $bepluspb_oc_config_file ) ) {
-	$bepluspb_oc_json = file_get_contents( $bepluspb_oc_config_file ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
-	if ( $bepluspb_oc_json ) {
-		$bepluspb_oc_parsed = json_decode( $bepluspb_oc_json, true );
-		if ( is_array( $bepluspb_oc_parsed ) ) {
-			$bepluspb_oc_cfg = array_merge( $bepluspb_oc_cfg, $bepluspb_oc_parsed );
+if ( $_bepluspb_oc_config_file && file_exists( $_bepluspb_oc_config_file ) ) {
+	$_bepluspb_oc_json = file_get_contents( $_bepluspb_oc_config_file ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+	if ( $_bepluspb_oc_json ) {
+		$_bepluspb_oc_parsed = json_decode( $_bepluspb_oc_json, true );
+		if ( is_array( $_bepluspb_oc_parsed ) ) {
+			$_bepluspb_oc_cfg = array_merge( $_bepluspb_oc_cfg, $_bepluspb_oc_parsed );
 		}
 	}
 }
 
+// If Object Cache is disabled in config, fall back to WP default.
+if ( empty( $_bepluspb_oc_cfg['enabled'] ) ) {
+	require_once ABSPATH . WPINC . '/cache.php';
+	return;
+}
+
 // ---------------------------------------------------------------------------
 // WP_Object_Cache class.
-// ---------------------------------------------------------------------------
-// Note: we never fall back to wp-includes/cache.php here — a drop-in is
-// responsible for ALL cache functions. When disabled or when the backend is
-// unavailable the class silently uses an in-memory array (same as WP core).
 // ---------------------------------------------------------------------------
 
 if ( ! class_exists( 'WP_Object_Cache' ) ) :
@@ -143,11 +145,7 @@ class WP_Object_Cache {
 		$this->global_groups        = ! empty( $cfg['global_groups'] ) ? (array) $cfg['global_groups'] : array();
 		$this->non_persistent_groups = ! empty( $cfg['non_persistent_groups'] ) ? (array) $cfg['non_persistent_groups'] : array();
 
-		// Only connect to the backend when the feature is explicitly enabled.
-		// When disabled, the class uses the in-memory $cache array silently.
-		if ( ! empty( $cfg['enabled'] ) ) {
-			$this->_connect( $cfg );
-		}
+		$this->_connect( $cfg );
 	}
 
 	// -------------------------------------------------------------------------
@@ -329,7 +327,15 @@ class WP_Object_Cache {
 				return false;
 			}
 
-			$data = unserialize( $raw ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize
+			// Restrict unserialize() to scalars/arrays only (allowed_classes => false).
+			// This blocks PHP Object Injection if a stored value is ever tampered with
+			// (e.g. Redis reachable by another tenant, or credentials leaked) — the cost
+			// is that any previously-cached PHP object comes back as an
+			// __PHP_Incomplete_Class stub instead of a real object. WordPress core only
+			// caches arrays/scalars in the groups this drop-in treats specially, so this
+			// is safe for normal WP usage; a plugin caching objects directly should
+			// serialize them to an array itself before calling wp_cache_set().
+			$data = unserialize( $raw, array( 'allowed_classes' => false ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize
 			$this->_store_in_memory( $key, $data, $group );
 			++$this->cache_hits;
 			$found = true;
@@ -543,19 +549,16 @@ endif; // class_exists WP_Object_Cache
 
 // ---------------------------------------------------------------------------
 // Global WP cache functions (required API surface).
-// The wp_cache_* function names are mandated by the WordPress object cache API
-// and cannot be prefixed — suppress the naming convention sniff for this block.
-// phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedFunctionFound
 // ---------------------------------------------------------------------------
 
-global $wp_object_cache, $bepluspb_oc_cfg;
+global $wp_object_cache, $_bepluspb_oc_cfg;
 
 /**
  * Initialise the object cache.
  */
 function wp_cache_init() {
-	global $wp_object_cache, $bepluspb_oc_cfg;
-	$wp_object_cache = new WP_Object_Cache( $bepluspb_oc_cfg );
+	global $wp_object_cache, $_bepluspb_oc_cfg;
+	$wp_object_cache = new WP_Object_Cache( $_bepluspb_oc_cfg );
 }
 
 /**
@@ -701,8 +704,6 @@ function wp_cache_switch_to_blog( $blog_id ) {
 	global $wp_object_cache;
 	$wp_object_cache->switch_to_blog( $blog_id );
 }
-
-// phpcs:enable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedFunctionFound
 
 // Initialise immediately.
 wp_cache_init();

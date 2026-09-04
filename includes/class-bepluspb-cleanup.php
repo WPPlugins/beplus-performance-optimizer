@@ -78,10 +78,7 @@ class BEPLUSPB_Cleanup {
 	 */
 	public static function remove_emoji_dns_prefetch( $urls, $relation_type ) {
 		if ( 'dns-prefetch' === $relation_type ) {
-			// We reference the emoji CDN URL only to REMOVE it from the dns-prefetch
-			// list — we are not loading anything from this domain ourselves.
-			// phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent, WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
-			$emoji_url = apply_filters( 'emoji_svg_url', 'https://s.w.org/images/core/emoji/2/svg/' );
+			$emoji_url = apply_filters( 'emoji_svg_url', 'https://s.w.org/images/core/emoji/2/svg/' ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- core WP filter, not a custom hook
 			$urls      = array_diff( $urls, array( $emoji_url ) );
 		}
 		return $urls;

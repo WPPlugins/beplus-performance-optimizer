@@ -3,7 +3,7 @@ Contributors: bearsthemes, minhphamit
 Tags: performance, lazy load, cache, minify, optimization
 Requires at least: 5.0
 Tested up to: 7.0
-Stable tag: 1.0.4
+Stable tag: 1.0.5
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -351,7 +351,7 @@ a WordPress and Shopify development studio with 10+
 years of experience building themes and plugins for
 nonprofits and eCommerce brands.
 
-Learn more at [beplusthemes.com](https://beplusthemes.com/)..
+Learn more at beplusthemes.com.
 
 == Installation ==
 
@@ -393,7 +393,7 @@ injected `.htaccess` rules, every file in `uploads/bepluspb-cache/`, and the
 `_bepluspb_disable_cache` post meta from every post.
 
 = Who develops this plugin? =
-This plugin is developed and maintained by BePlus, a WordPress and Shopify development studio. You can learn more about our work at [beplusthemes.com](https://beplusthemes.com/)..
+This plugin is developed and maintained by BePlus, a WordPress and Shopify development studio. You can learn more about our work at beplusthemes.com.
 
 == Screenshots ==
 
@@ -404,6 +404,17 @@ This plugin is developed and maintained by BePlus, a WordPress and Shopify devel
 
 == Changelog ==
 
+= 1.0.5 =
+* Security: the Object Cache config file (`wp-content/.bepluspb_oc.json`), which
+  can contain a plaintext Redis/Memcached AUTH password, is now blocked from
+  direct HTTP access via an auto-generated `.htaccess` rule in `wp-content/`
+  (Apache/LiteSpeed). Previously this file was served directly if requested.
+  Sites on nginx should add an equivalent `location ~ /\.bepluspb_oc\.json { deny all; }`
+  rule manually, since nginx does not read `.htaccess` files.
+* Security: the Object Cache drop-in now unserializes cached values with
+  `allowed_classes => false`, preventing PHP Object Injection if a cache
+  value is ever read back in a tampered or unexpected state.
+
 = 1.0.4 =
 * Added Object Cache support: persistent caching via Redis or Memcached with a WP drop-in (wp-content/object-cache.php).
 * New "Object Cache" settings tab: driver selection (Redis/Memcached), host/port, Redis AUTH password, Redis DB index, persistent connection, global groups, non-persistent groups.
@@ -413,7 +424,6 @@ This plugin is developed and maintained by BePlus, a WordPress and Shopify devel
 * Uninstall script now removes the object-cache drop-in and config file.
 * Added "⚡ Enable All Recommended" button to the Dashboard tab — activates all recommended settings in one click (skips settings that require manual prerequisites, e.g. htaccess not writable).
 * Status tab now includes a "PHP Extensions" panel showing availability of Redis, Memcached, OPcache, cURL, GD/ImageMagick, mbstring, OpenSSL, zlib, and intl.
-* Recommendations panel overhauled: items now carry High / Medium / Low impact badges, section headers with per-group counts (Errors / Warnings / Suggestions), inline "Enable now" quick-action buttons for each applicable suggestion, suggestions shown regardless of master cache state, and 5 new recommendation checks (OPcache inactive, PHP 8.0+ upgrade, Object Cache extension available, WooCommerce scripts on non-shop pages, remove oEmbed scripts).
 
 = 1.0.3 =
 * Added QUIC.cloud (or any pull-zone) CDN support: new "CDN" settings tab rewrites enqueued CSS/JS, media library images (incl. srcset), and matching content/widget URLs to a configured CDN domain.
@@ -446,6 +456,12 @@ This plugin is developed and maintained by BePlus, a WordPress and Shopify devel
 * Uninstall script cleans up all options, rules, cache files, and post meta.
 
 == Upgrade Notice ==
+
+= 1.0.5 =
+Security fix: protects the Object Cache config file from direct HTTP access
+and hardens the object-cache drop-in against PHP Object Injection.
+Recommended update for anyone using the Object Cache feature with Redis or
+Memcached.
 
 = 1.0.4 =
 New Object Cache tab, "Enable All Recommended" button, and PHP Extensions panel in Status. Object cache is off by default — install the drop-in from the settings page to activate.
