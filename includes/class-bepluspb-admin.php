@@ -34,13 +34,13 @@ class BEPLUSPB_Admin {
 	 */
 	public static function init() {
 		// Settings page.
-		add_action( 'admin_menu',            array( __CLASS__, 'add_settings_page' ) );
-		add_action( 'admin_init',            array( __CLASS__, 'register_settings' ) );
+		add_action( 'admin_menu', array( __CLASS__, 'add_settings_page' ) );
+		add_action( 'admin_init', array( __CLASS__, 'register_settings' ) );
 		add_action( 'admin_enqueue_scripts', array( __CLASS__, 'enqueue_admin_assets' ) );
 
 		// Per-page cache-disable meta box.
 		add_action( 'add_meta_boxes', array( __CLASS__, 'register_meta_box' ) );
-		add_action( 'save_post',      array( __CLASS__, 'save_meta_box' ), 10, 2 );
+		add_action( 'save_post', array( __CLASS__, 'save_meta_box' ), 10, 2 );
 
 		// Admin bar "Beplus Performance Booster" menu (visible on frontend + backend for admins).
 		add_action( 'admin_bar_menu', array( __CLASS__, 'add_admin_bar_menu' ), 100 );
@@ -52,20 +52,24 @@ class BEPLUSPB_Admin {
 		add_action( 'admin_post_bepluspb_clear_cache', array( __CLASS__, 'handle_clear_cache' ) );
 
 		// POST handler for quick-enable buttons on the Dashboard tab.
-		add_action( 'admin_post_bepluspb_quick_enable',            array( __CLASS__, 'handle_quick_enable' ) );
-		add_action( 'admin_post_bepluspb_enable_all_recommended',  array( __CLASS__, 'handle_enable_all_recommended' ) );
+		add_action( 'admin_post_bepluspb_quick_enable', array( __CLASS__, 'handle_quick_enable' ) );
+		add_action( 'admin_post_bepluspb_enable_all_recommended', array( __CLASS__, 'handle_enable_all_recommended' ) );
 
 		// AJAX handler for the master cache on/off toggle on the Dashboard tab.
 		add_action( 'wp_ajax_bepluspb_toggle_cache', array( __CLASS__, 'handle_ajax_toggle_cache' ) );
 
 		// Object Cache AJAX handlers.
 		add_action( 'wp_ajax_bepluspb_test_oc_connection', array( __CLASS__, 'handle_ajax_test_oc' ) );
-		add_action( 'wp_ajax_bepluspb_install_oc_dropin',  array( __CLASS__, 'handle_ajax_install_oc' ) );
-		add_action( 'wp_ajax_bepluspb_remove_oc_dropin',   array( __CLASS__, 'handle_ajax_remove_oc' ) );
+		add_action( 'wp_ajax_bepluspb_install_oc_dropin', array( __CLASS__, 'handle_ajax_install_oc' ) );
+		add_action( 'wp_ajax_bepluspb_remove_oc_dropin', array( __CLASS__, 'handle_ajax_remove_oc' ) );
+
+		// Cloudflare AJAX handlers (all admin-only, nonce + capability checked).
+		add_action( 'wp_ajax_bepluspb_cf_test_connection', array( __CLASS__, 'handle_ajax_cf_test_connection' ) );
+		add_action( 'wp_ajax_bepluspb_cf_purge', array( __CLASS__, 'handle_ajax_cf_purge' ) );
+		add_action( 'wp_ajax_bepluspb_cf_devmode', array( __CLASS__, 'handle_ajax_cf_devmode' ) );
 
 		// Admin notice shown after a successful cache clear.
 		add_action( 'admin_notices', array( __CLASS__, 'maybe_show_cleared_notice' ) );
-
 	}
 
 	// =========================================================================
@@ -98,7 +102,7 @@ class BEPLUSPB_Admin {
 				BEPLUSPB_PLUGIN_URL . 'assets/js/admin.js',
 				array(),
 				BEPLUSPB_VERSION,
-				true // load in footer
+				true // load in footer.
 			);
 			// Pass AJAX URL, nonce, and translated strings for the master cache toggle.
 			wp_localize_script(
@@ -182,33 +186,59 @@ class BEPLUSPB_Admin {
 
 		// ---- Boolean toggles (checkbox = 1 when present, 0 when absent). ----
 		$booleans = array(
-			// JS
-			'js_delay', 'js_defer',
-			// CSS
-			'css_minify', 'css_non_blocking', 'css_inline_all', 'css_remove_unused',
-			// Lazy load
+			// JS.
+			'js_delay',
+			'js_defer',
+			// CSS.
+			'css_minify',
+			'css_non_blocking',
+			'css_inline_all',
+			'css_remove_unused',
+			// Lazy load.
 			'lazy_load',
-			// Cleanup
-			'remove_emoji', 'remove_embed', 'remove_block_css', 'remove_woo_scripts',
-			// HTML
-			'html_minify', 'html_remove_comments', 'html_remove_js_comments', 'html_remove_css_comments',
-			// Cache
+			// Cleanup.
+			'remove_emoji',
+			'remove_embed',
+			'remove_block_css',
+			'remove_woo_scripts',
+			// HTML.
+			'html_minify',
+			'html_remove_comments',
+			'html_remove_js_comments',
+			'html_remove_css_comments',
+			// Cache.
 			'cache_headers',
-			// File minification
-			'minify_css_files', 'minify_js_files',
-			// Cache exclusions
+			// File minification.
+			'minify_css_files',
+			'minify_js_files',
+			// Cache exclusions.
 			'cache_for_logged_in',
-			// CDN
+			// CDN.
 			'cdn_enabled',
+			'cdn_webp_avif',
+			// Cloudflare.
+			'cloudflare_enabled',
 		);
 		foreach ( $booleans as $key ) {
 			$sanitized[ $key ] = ! empty( $input[ $key ] ) ? 1 : 0;
 		}
 
 		// ---- Textarea / text fields. ----
-		$sanitized['js_exclude']  = isset( $input['js_exclude'] )
+		$sanitized['js_exclude'] = isset( $input['js_exclude'] )
 			? sanitize_textarea_field( $input['js_exclude'] )
 			: '';
+
+		// ---- Cloudflare API Token. Zone id/name are NOT sanitized from this
+		// form — they are only ever written by the "Test Connection" AJAX
+		// handler (BEPLUSPB_Admin::handle_ajax_cf_test_connection()), so a
+		// stale/mismatched zone can never be typed in by hand. Preserve the
+		// existing DB value here exactly like cache_enabled does below. ----
+		$sanitized['cloudflare_api_token'] = isset( $input['cloudflare_api_token'] )
+			? sanitize_text_field( $input['cloudflare_api_token'] )
+			: '';
+		$existing_cf                       = get_option( BEPLUSPB_OPTIONS_KEY, array() );
+		$sanitized['cloudflare_zone_id']   = isset( $existing_cf['cloudflare_zone_id'] ) ? $existing_cf['cloudflare_zone_id'] : '';
+		$sanitized['cloudflare_zone_name'] = isset( $existing_cf['cloudflare_zone_name'] ) ? $existing_cf['cloudflare_zone_name'] : '';
 
 		// ---- JS delay mode + rdelay. ----
 		$sanitized['js_delay_mode'] = ( isset( $input['js_delay_mode'] ) && 'advanced' === $input['js_delay_mode'] )
@@ -278,19 +308,19 @@ class BEPLUSPB_Admin {
 			: '';
 
 		// ---- Object Cache settings. ----
-		$sanitized['object_cache_enabled']   = ! empty( $input['object_cache_enabled'] ) ? 1 : 0;
-		$sanitized['object_cache_persistent'] = ! empty( $input['object_cache_persistent'] ) ? 1 : 0;
-		$sanitized['object_cache_driver']    = ( isset( $input['object_cache_driver'] ) && 'memcached' === $input['object_cache_driver'] )
+		$sanitized['object_cache_enabled']               = ! empty( $input['object_cache_enabled'] ) ? 1 : 0;
+		$sanitized['object_cache_persistent']            = ! empty( $input['object_cache_persistent'] ) ? 1 : 0;
+		$sanitized['object_cache_driver']                = ( isset( $input['object_cache_driver'] ) && 'memcached' === $input['object_cache_driver'] )
 			? 'memcached' : 'redis';
-		$sanitized['object_cache_host']      = isset( $input['object_cache_host'] )
+		$sanitized['object_cache_host']                  = isset( $input['object_cache_host'] )
 			? sanitize_text_field( $input['object_cache_host'] ) : '127.0.0.1';
-		$sanitized['object_cache_port']      = isset( $input['object_cache_port'] )
+		$sanitized['object_cache_port']                  = isset( $input['object_cache_port'] )
 			? absint( $input['object_cache_port'] ) : 6379;
-		$sanitized['object_cache_password']  = isset( $input['object_cache_password'] )
+		$sanitized['object_cache_password']              = isset( $input['object_cache_password'] )
 			? sanitize_text_field( $input['object_cache_password'] ) : '';
-		$sanitized['object_cache_db']        = isset( $input['object_cache_db'] )
+		$sanitized['object_cache_db']                    = isset( $input['object_cache_db'] )
 			? absint( $input['object_cache_db'] ) : 0;
-		$sanitized['object_cache_global_groups'] = isset( $input['object_cache_global_groups'] )
+		$sanitized['object_cache_global_groups']         = isset( $input['object_cache_global_groups'] )
 			? sanitize_textarea_field( $input['object_cache_global_groups'] ) : '';
 		$sanitized['object_cache_non_persistent_groups'] = isset( $input['object_cache_non_persistent_groups'] )
 			? sanitize_textarea_field( $input['object_cache_non_persistent_groups'] ) : '';
@@ -351,6 +381,7 @@ class BEPLUSPB_Admin {
 			'cache_files'  => '⚡ ' . __( 'Cache Files', 'beplus-performance-booster' ),
 			'fonts'        => '🔤 ' . __( 'Fonts', 'beplus-performance-booster' ),
 			'cdn'          => '☁️ ' . __( 'CDN', 'beplus-performance-booster' ),
+			'cloudflare'   => '🔶 ' . __( 'Cloudflare', 'beplus-performance-booster' ),
 			'cleanup'      => '🧹 ' . __( 'Cleanup', 'beplus-performance-booster' ),
 			'exclusions'   => '🚫 ' . __( 'Cache Exclusions', 'beplus-performance-booster' ),
 			'object_cache' => '🗄️ ' . __( 'Object Cache', 'beplus-performance-booster' ),
@@ -397,6 +428,10 @@ class BEPLUSPB_Admin {
 					<?php self::render_section_cdn( $opts ); ?>
 				</div>
 
+				<div id="bepluspb-tab-cloudflare" class="bepluspb-tab-panel" role="tabpanel">
+					<?php self::render_section_cloudflare( $opts ); ?>
+				</div>
+
 				<div id="bepluspb-tab-cleanup" class="bepluspb-tab-panel" role="tabpanel">
 					<?php self::render_section_cleanup_all( $opts ); ?>
 				</div>
@@ -441,18 +476,18 @@ class BEPLUSPB_Admin {
 	 * @param string $clear_cache_url    Nonce-signed URL for the clear-cache action.
 	 * @param bool   $cache_dir_writable Whether the cache directory is writable.
 	 */
-	private static function render_section_dashboard( $opts, $clear_cache_url, $cache_dir_writable = true ) {
-		$stats       = BEPLUSPB_Minify::get_cache_stats();
-		$settings_url = admin_url( 'options-general.php?page=beplus-performance-booster' );
+	private static function render_section_dashboard( $opts, $clear_cache_url, $cache_dir_writable = true ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- kept for call-site symmetry with render_section_cache_files() and to match the tab-rendering pattern; not currently read here.
+		$stats             = BEPLUSPB_Minify::get_cache_stats();
+		$settings_url      = admin_url( 'options-general.php?page=beplus-performance-booster' );
 		$htaccess_writable = BEPLUSPB_Htaccess::is_writable();
 
 		// Recommended features for the quick-enable table.
 		$recommended = array(
-			'lazy_load'        => __( 'Lazy Load Images',          'beplus-performance-booster' ),
-			'minify_css_files' => __( 'Minify CSS Files',          'beplus-performance-booster' ),
-			'minify_js_files'  => __( 'Minify JS Files',           'beplus-performance-booster' ),
-			'js_defer'         => __( 'Defer Non-Critical JS',     'beplus-performance-booster' ),
-			'remove_emoji'     => __( 'Remove Emoji Scripts',      'beplus-performance-booster' ),
+			'lazy_load'        => __( 'Lazy Load Images', 'beplus-performance-booster' ),
+			'minify_css_files' => __( 'Minify CSS Files', 'beplus-performance-booster' ),
+			'minify_js_files'  => __( 'Minify JS Files', 'beplus-performance-booster' ),
+			'js_defer'         => __( 'Defer Non-Critical JS', 'beplus-performance-booster' ),
+			'remove_emoji'     => __( 'Remove Emoji Scripts', 'beplus-performance-booster' ),
 			'cache_headers'    => __( 'Browser Cache (.htaccess)', 'beplus-performance-booster' ),
 		);
 		?>
@@ -550,9 +585,9 @@ class BEPLUSPB_Admin {
 
 					<div class="bepluspb-cache-actions-row">
 						<a href="<?php echo $cache_on ? esc_url( $clear_cache_url ) : '#'; ?>"
-						   id="bepluspb-clear-cache-btn"
-						   class="button <?php echo esc_attr( ! $cache_on || 0 === $stats['count'] ? 'bepluspb-clear-btn bepluspb-clear-btn--empty' : 'bepluspb-clear-btn' ); ?>"
-						   <?php echo ! $cache_on ? 'aria-disabled="true" tabindex="-1"' : ''; ?>>
+							id="bepluspb-clear-cache-btn"
+							class="button <?php echo esc_attr( ! $cache_on || 0 === $stats['count'] ? 'bepluspb-clear-btn bepluspb-clear-btn--empty' : 'bepluspb-clear-btn' ); ?>"
+							<?php echo ! $cache_on ? 'aria-disabled="true" tabindex="-1"' : ''; ?>>
 							<?php esc_html_e( 'Clear CSS/JS Cache', 'beplus-performance-booster' ); ?>
 						</a>
 					</div>
@@ -601,7 +636,7 @@ class BEPLUSPB_Admin {
 							admin_url( 'admin-post.php?action=bepluspb_enable_all_recommended' ),
 							'bepluspb_enable_all_recommended'
 						);
-					?>
+						?>
 					<div style="padding:12px 16px;border-bottom:1px solid #f0f0f0;">
 						<a href="<?php echo esc_url( $enable_all_url ); ?>" class="button button-primary">
 							⚡ <?php esc_html_e( 'Enable All Recommended', 'beplus-performance-booster' ); ?>
@@ -620,10 +655,11 @@ class BEPLUSPB_Admin {
 							</tr>
 						</thead>
 						<tbody>
-							<?php foreach ( $recommended as $key => $label ) :
-								$is_on = ! empty( $opts[ $key ] );
+							<?php
+							foreach ( $recommended as $key => $label ) :
+								$is_on  = ! empty( $opts[ $key ] );
 								$locked = ( 'cache_headers' === $key && ! $htaccess_writable );
-							?>
+								?>
 							<tr>
 								<td><?php echo esc_html( $label ); ?></td>
 								<td>
@@ -1133,6 +1169,233 @@ class BEPLUSPB_Admin {
 	}
 
 	/**
+	 * Render the "Cloudflare" tab — API-triggered cache purge, zone lookup,
+	 * and development mode toggle.
+	 *
+	 * Follows the same inline-<script>+fetch()+FormData AJAX pattern used
+	 * by the Object Cache tab's "Test Connection"/drop-in buttons, rather
+	 * than the external admin.js file, for consistency within this file.
+	 *
+	 * @param array $opts Current option values.
+	 */
+	private static function render_section_cloudflare( $opts ) {
+		$has_token = ! empty( $opts['cloudflare_api_token'] );
+		$has_zone  = ! empty( $opts['cloudflare_zone_id'] );
+		?>
+		<div class="bepluspb-card">
+			<div class="bepluspb-card-header">
+				<h2><?php esc_html_e( 'Cloudflare', 'beplus-performance-booster' ); ?></h2>
+				<p>
+					<?php
+					esc_html_e( 'Keep Cloudflare\'s edge cache in sync with this plugin\'s own cache, and control Cloudflare Development Mode, without leaving wp-admin. This does not set up Cloudflare as a CDN/DNS proxy for you — it only talks to a Cloudflare zone you have already added your domain to.', 'beplus-performance-booster' );
+					?>
+				</p>
+			</div>
+			<div class="bepluspb-card-body">
+
+				<!-- Enable Cloudflare -->
+				<div class="bepluspb-form-row">
+					<div class="bepluspb-form-row-label">
+						<label for="bepluspb_cloudflare_enabled"><?php esc_html_e( 'Enable Cloudflare Integration', 'beplus-performance-booster' ); ?></label>
+					</div>
+					<div class="bepluspb-form-row-field">
+						<label class="bepluspb-check-label">
+							<input type="checkbox" id="bepluspb_cloudflare_enabled"
+								name="<?php echo esc_attr( BEPLUSPB_OPTIONS_KEY ); ?>[cloudflare_enabled]" value="1"
+								<?php checked( $opts['cloudflare_enabled'], 1 ); ?>>
+							<span class="bepluspb-check-text"><?php esc_html_e( 'When on, the existing "Clear Cache" button also purges Cloudflare\'s cache for this zone.', 'beplus-performance-booster' ); ?></span>
+						</label>
+					</div>
+				</div>
+
+				<!-- API Token -->
+				<div class="bepluspb-form-row">
+					<div class="bepluspb-form-row-label">
+						<label for="bepluspb_cloudflare_api_token"><?php esc_html_e( 'API Token', 'beplus-performance-booster' ); ?></label>
+					</div>
+					<div class="bepluspb-form-row-field">
+						<input type="password" id="bepluspb_cloudflare_api_token"
+							name="<?php echo esc_attr( BEPLUSPB_OPTIONS_KEY ); ?>[cloudflare_api_token]"
+							value="<?php echo esc_attr( $opts['cloudflare_api_token'] ); ?>"
+							class="regular-text code"
+							autocomplete="off"
+							placeholder="<?php esc_attr_e( 'Cloudflare API Token', 'beplus-performance-booster' ); ?>">
+						<button type="button" id="bepluspb-cf-test-btn" class="button">
+							<?php esc_html_e( 'Test Connection', 'beplus-performance-booster' ); ?>
+						</button>
+						<p class="description">
+							<?php
+							printf(
+								/* translators: %s: link to Cloudflare's API token dashboard. */
+								esc_html__( 'Create a token at %s. Legacy Global API Keys are not supported — use an API Token scoped to Zone > Cache Purge and Zone > Zone Settings.', 'beplus-performance-booster' ),
+								'<a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener noreferrer">dash.cloudflare.com/profile/api-tokens</a>'
+							);
+							?>
+						</p>
+						<p id="bepluspb-cf-test-result" style="display:<?php echo $has_token ? '' : 'none'; ?>;"></p>
+					</div>
+				</div>
+
+				<!-- Matched zone (read-only, auto-populated by Test Connection) -->
+				<div class="bepluspb-form-row">
+					<div class="bepluspb-form-row-label">
+						<label><?php esc_html_e( 'Matched Zone', 'beplus-performance-booster' ); ?></label>
+					</div>
+					<div class="bepluspb-form-row-field">
+						<code id="bepluspb-cf-zone-display">
+							<?php
+							echo $has_zone
+								? esc_html( $opts['cloudflare_zone_name'] . ' (' . $opts['cloudflare_zone_id'] . ')' )
+								: esc_html__( 'Not configured — click "Test Connection" above.', 'beplus-performance-booster' );
+							?>
+						</code>
+					</div>
+				</div>
+
+			</div>
+		</div>
+
+		<div class="bepluspb-card">
+			<div class="bepluspb-card-header">
+				<h2><?php esc_html_e( 'Cloudflare Cache', 'beplus-performance-booster' ); ?></h2>
+			</div>
+			<div class="bepluspb-card-body">
+				<div class="bepluspb-form-row">
+					<div class="bepluspb-form-row-field">
+						<button type="button" id="bepluspb-cf-purge-btn" class="button button-secondary" <?php disabled( ! $has_zone ); ?>>
+							<?php esc_html_e( 'Purge Cloudflare Now', 'beplus-performance-booster' ); ?>
+						</button>
+						<p id="bepluspb-cf-purge-result"></p>
+					</div>
+				</div>
+			</div>
+		</div>
+
+		<div class="bepluspb-card">
+			<div class="bepluspb-card-header">
+				<h2><?php esc_html_e( 'Development Mode', 'beplus-performance-booster' ); ?></h2>
+				<p>
+					<?php esc_html_e( 'Temporarily bypasses Cloudflare\'s cache so origin changes show up immediately. Cloudflare automatically turns this off after 3 hours.', 'beplus-performance-booster' ); ?>
+				</p>
+			</div>
+			<div class="bepluspb-card-body">
+				<div class="bepluspb-form-row">
+					<div class="bepluspb-form-row-field">
+						<button type="button" id="bepluspb-cf-devmode-on-btn" class="button" <?php disabled( ! $has_zone ); ?>>
+							<?php esc_html_e( 'Turn ON', 'beplus-performance-booster' ); ?>
+						</button>
+						<button type="button" id="bepluspb-cf-devmode-off-btn" class="button" <?php disabled( ! $has_zone ); ?>>
+							<?php esc_html_e( 'Turn OFF', 'beplus-performance-booster' ); ?>
+						</button>
+						<button type="button" id="bepluspb-cf-devmode-status-btn" class="button button-secondary" <?php disabled( ! $has_zone ); ?>>
+							<?php esc_html_e( 'Check Status', 'beplus-performance-booster' ); ?>
+						</button>
+						<p id="bepluspb-cf-devmode-result"></p>
+					</div>
+				</div>
+			</div>
+		</div>
+
+		<script>
+		(function(){
+			var ajaxUrl        = '<?php echo esc_url( admin_url( 'admin-ajax.php' ) ); ?>';
+			var cfTestNonce    = '<?php echo esc_js( wp_create_nonce( 'bepluspb_cf_test_connection' ) ); ?>';
+			var cfPurgeNonce   = '<?php echo esc_js( wp_create_nonce( 'bepluspb_cf_purge' ) ); ?>';
+			var cfDevmodeNonce = '<?php echo esc_js( wp_create_nonce( 'bepluspb_cf_devmode' ) ); ?>';
+
+			function cfAjax(action, nonce, extra, resultEl, busyLabel, btn, cooldownMs) {
+				resultEl.style.color = '';
+				resultEl.style.display = '';
+				resultEl.textContent = busyLabel;
+				if (btn) { btn.disabled = true; }
+				var data = new FormData();
+				data.append('action', action);
+				data.append('nonce', nonce);
+				for (var key in extra) {
+					if (Object.prototype.hasOwnProperty.call(extra, key)) {
+						data.append(key, extra[key]);
+					}
+				}
+				fetch(ajaxUrl, { method: 'POST', body: data })
+					.then(function(r){ return r.json(); })
+					.then(function(res){
+						resultEl.style.color = res.success ? '#46b450' : '#dc3232';
+						resultEl.textContent = (res.data && res.data.message) ? res.data.message : '—';
+						// Keep the button disabled for the cooldown window on success
+						// (mirrors the server-side per-user rate limit) so a second
+						// click can't queue up while Cloudflare is still processing.
+						// On failure (including a 429 from the rate limit itself),
+						// re-enable right away so the admin isn't stuck waiting on
+						// top of an already-failed attempt.
+						if (btn) {
+							if (res.success && cooldownMs) {
+								setTimeout(function(){ btn.disabled = false; }, cooldownMs);
+							} else {
+								btn.disabled = false;
+							}
+						}
+						return res;
+					})
+					.catch(function(){
+						resultEl.textContent = 'Request failed.';
+						if (btn) { btn.disabled = false; }
+					});
+			}
+
+			var testBtn = document.getElementById('bepluspb-cf-test-btn');
+			var testResult = document.getElementById('bepluspb-cf-test-result');
+			if (testBtn && testResult) {
+				testBtn.addEventListener('click', function(){
+					var tokenEl = document.getElementById('bepluspb_cloudflare_api_token');
+					cfAjax('bepluspb_cf_test_connection', cfTestNonce, { api_token: tokenEl.value }, testResult, 'Testing…')
+						.then(function(res){
+							if (res && res.success) {
+								var zoneDisplay = document.getElementById('bepluspb-cf-zone-display');
+								if (zoneDisplay) { zoneDisplay.textContent = res.data.zone_name + ' (' + res.data.zone_id + ')'; }
+								['bepluspb-cf-purge-btn', 'bepluspb-cf-devmode-on-btn', 'bepluspb-cf-devmode-off-btn', 'bepluspb-cf-devmode-status-btn'].forEach(function(id){
+									var el = document.getElementById(id);
+									if (el) { el.disabled = false; }
+								});
+							}
+						});
+				});
+			}
+
+			var purgeBtn = document.getElementById('bepluspb-cf-purge-btn');
+			var purgeResult = document.getElementById('bepluspb-cf-purge-result');
+			if (purgeBtn && purgeResult) {
+				purgeBtn.addEventListener('click', function(){
+					cfAjax('bepluspb_cf_purge', cfPurgeNonce, {}, purgeResult, 'Purging…', purgeBtn, 10000);
+				});
+			}
+
+			var devResult = document.getElementById('bepluspb-cf-devmode-result');
+			var onBtn     = document.getElementById('bepluspb-cf-devmode-on-btn');
+			var offBtn    = document.getElementById('bepluspb-cf-devmode-off-btn');
+			var statusBtn = document.getElementById('bepluspb-cf-devmode-status-btn');
+			if (onBtn && devResult) {
+				onBtn.addEventListener('click', function(){
+					cfAjax('bepluspb_cf_devmode', cfDevmodeNonce, { dev_action: 'on' }, devResult, 'Turning ON…', onBtn, 10000);
+				});
+			}
+			if (offBtn && devResult) {
+				offBtn.addEventListener('click', function(){
+					cfAjax('bepluspb_cf_devmode', cfDevmodeNonce, { dev_action: 'off' }, devResult, 'Turning OFF…', offBtn, 10000);
+				});
+			}
+			if (statusBtn && devResult) {
+				statusBtn.addEventListener('click', function(){
+					// Read-only status check — not rate-limited server-side, so no
+					// button/cooldown args here either.
+					cfAjax('bepluspb_cf_devmode', cfDevmodeNonce, { dev_action: 'status' }, devResult, 'Checking…');
+				});
+			}
+		})();
+		</script>
+		<?php
+	}
+
+	/**
 	 * Render the "CDN" tab — custom pull-zone static-asset offloading.
 	 *
 	 * @param array $opts Current option values.
@@ -1214,6 +1477,27 @@ class BEPLUSPB_Admin {
 						<p class="description">
 							<?php esc_html_e( 'URLs containing any of these strings are left on your own domain instead of being rewritten.', 'beplus-performance-booster' ); ?><br>
 							<?php esc_html_e( 'Example: /wp-admin/, custom-uploads-dir', 'beplus-performance-booster' ); ?>
+						</p>
+					</div>
+				</div>
+
+				<!-- Serve WebP/AVIF -->
+				<div class="bepluspb-form-row">
+					<div class="bepluspb-form-row-label">
+						<label for="bepluspb_cdn_webp_avif"><?php esc_html_e( 'Serve WebP/AVIF Images', 'beplus-performance-booster' ); ?></label>
+					</div>
+					<div class="bepluspb-form-row-field">
+						<label class="bepluspb-check-label">
+							<input type="checkbox" id="bepluspb_cdn_webp_avif"
+								name="<?php echo esc_attr( BEPLUSPB_OPTIONS_KEY ); ?>[cdn_webp_avif]" value="1"
+								<?php checked( $opts['cdn_webp_avif'], 1 ); ?>>
+							<span class="bepluspb-check-text"><?php esc_html_e( 'For JPG/PNG images, serve a same-named .avif or .webp file instead when one already exists next to it on disk and the visitor\'s browser supports that format (checked via the Accept header). Does not create or convert any images — only rewrites the URL when a matching file is already present, e.g. one generated by WordPress core, your theme, or another plugin.', 'beplus-performance-booster' ); ?></span>
+						</label>
+						<p class="description">
+							<?php esc_html_e( 'This plugin never generates AVIF/WebP files itself. Enable this only if something else on your site (WordPress 6.5+ core, an image-optimization service, a build step, etc.) already creates .avif/.webp siblings for your uploads.', 'beplus-performance-booster' ); ?>
+							<br>
+							<strong><?php esc_html_e( 'Full-page cache caution:', 'beplus-performance-booster' ); ?></strong>
+							<?php esc_html_e( 'The chosen image URL is baked into the page HTML at render time, based on the visitor who triggered that render. If a separate full-page caching plugin or proxy caches this HTML, later visitors with a different browser could receive a cached page referencing a format their browser lacks. Safe with this plugin\'s own browser-cache headers (HTML is never long-cached here) — but check compatibility if you also run a full-page cache plugin.', 'beplus-performance-booster' ); ?>
 						</p>
 					</div>
 				</div>
@@ -1413,10 +1697,10 @@ class BEPLUSPB_Admin {
 			switch ( $last ) {
 				case 'g':
 					$num *= 1024;
-					// fall through
+					// fall through.
 				case 'm':
 					$num *= 1024;
-					// fall through
+					// fall through.
 				case 'k':
 					$num *= 1024;
 			}
@@ -1566,7 +1850,6 @@ class BEPLUSPB_Admin {
 			? $badge( 'ok', $t_ok )
 			: $badge( 'warn', $t_warning );
 
-
 		// ---- WordPress ----
 		$wp_ver     = get_bloginfo( 'version' );
 		$theme      = wp_get_theme();
@@ -1596,13 +1879,12 @@ class BEPLUSPB_Admin {
 		$cache_size   = $cache_stats['size'] > 0 ? BEPLUSPB_Minify::human_filesize( $cache_stats['size'] ) : '0 B';
 		$cache_count  = (int) $cache_stats['count'];
 
-
 		// ---- Active plugins ----
 		if ( ! function_exists( 'get_plugins' ) ) {
 			require_once ABSPATH . 'wp-admin/includes/plugin.php';
 		}
-		$all_plugins   = get_plugins();
-		$active_slugs  = get_option( 'active_plugins', array() );
+		$all_plugins    = get_plugins();
+		$active_slugs   = get_option( 'active_plugins', array() );
 		$active_plugins = array();
 		foreach ( $active_slugs as $slug ) {
 			if ( isset( $all_plugins[ $slug ] ) ) {
@@ -1613,20 +1895,56 @@ class BEPLUSPB_Admin {
 		// Known potential conflicts keyed by plugin file (folder/file.php).
 		$known_conflicts = array(
 			// Caching plugins.
-			'w3-total-cache/w3-total-cache.php'          => array( 'type' => 'warn', 'note' => __( 'May conflict — caching', 'beplus-performance-booster' ) ),
-			'wp-super-cache/wp-cache.php'                => array( 'type' => 'warn', 'note' => __( 'May conflict — caching', 'beplus-performance-booster' ) ),
-			'wp-rocket/wp-rocket.php'                    => array( 'type' => 'warn', 'note' => __( 'May conflict — caching and minification', 'beplus-performance-booster' ) ),
-			'litespeed-cache/litespeed-cache.php'        => array( 'type' => 'warn', 'note' => __( 'May conflict — caching', 'beplus-performance-booster' ) ),
-			'autoptimize/autoptimize.php'                => array( 'type' => 'warn', 'note' => __( 'May conflict — minification', 'beplus-performance-booster' ) ),
-			'hummingbird-performance/wp-hummingbird.php' => array( 'type' => 'warn', 'note' => __( 'May conflict — caching', 'beplus-performance-booster' ) ),
+			'w3-total-cache/w3-total-cache.php'          => array(
+				'type' => 'warn',
+				'note' => __( 'May conflict — caching', 'beplus-performance-booster' ),
+			),
+			'wp-super-cache/wp-cache.php'                => array(
+				'type' => 'warn',
+				'note' => __( 'May conflict — caching', 'beplus-performance-booster' ),
+			),
+			'wp-rocket/wp-rocket.php'                    => array(
+				'type' => 'warn',
+				'note' => __( 'May conflict — caching and minification', 'beplus-performance-booster' ),
+			),
+			'litespeed-cache/litespeed-cache.php'        => array(
+				'type' => 'warn',
+				'note' => __( 'May conflict — caching', 'beplus-performance-booster' ),
+			),
+			'autoptimize/autoptimize.php'                => array(
+				'type' => 'warn',
+				'note' => __( 'May conflict — minification', 'beplus-performance-booster' ),
+			),
+			'hummingbird-performance/wp-hummingbird.php' => array(
+				'type' => 'warn',
+				'note' => __( 'May conflict — caching', 'beplus-performance-booster' ),
+			),
 			// Minification plugins.
-			'fast-velocity-minify/fvm.php'               => array( 'type' => 'warn', 'note' => __( 'May conflict — minification', 'beplus-performance-booster' ) ),
-			'asset-cleanup/asset-cleanup.php'            => array( 'type' => 'warn', 'note' => __( 'May conflict — asset management', 'beplus-performance-booster' ) ),
+			'fast-velocity-minify/fvm.php'               => array(
+				'type' => 'warn',
+				'note' => __( 'May conflict — minification', 'beplus-performance-booster' ),
+			),
+			'asset-cleanup/asset-cleanup.php'            => array(
+				'type' => 'warn',
+				'note' => __( 'May conflict — asset management', 'beplus-performance-booster' ),
+			),
 			// Page builders.
-			'elementor/elementor.php'                    => array( 'type' => 'info', 'note' => __( 'Test output buffering with this plugin', 'beplus-performance-booster' ) ),
-			'divi-builder/divi-builder.php'              => array( 'type' => 'info', 'note' => __( 'Test output buffering with this plugin', 'beplus-performance-booster' ) ),
-			'bb-plugin/fl-builder.php'                   => array( 'type' => 'info', 'note' => __( 'Test output buffering with this plugin', 'beplus-performance-booster' ) ),
-			'beaver-builder-lite-version/fl-builder.php' => array( 'type' => 'info', 'note' => __( 'Test output buffering with this plugin', 'beplus-performance-booster' ) ),
+			'elementor/elementor.php'                    => array(
+				'type' => 'info',
+				'note' => __( 'Test output buffering with this plugin', 'beplus-performance-booster' ),
+			),
+			'divi-builder/divi-builder.php'              => array(
+				'type' => 'info',
+				'note' => __( 'Test output buffering with this plugin', 'beplus-performance-booster' ),
+			),
+			'bb-plugin/fl-builder.php'                   => array(
+				'type' => 'info',
+				'note' => __( 'Test output buffering with this plugin', 'beplus-performance-booster' ),
+			),
+			'beaver-builder-lite-version/fl-builder.php' => array(
+				'type' => 'info',
+				'note' => __( 'Test output buffering with this plugin', 'beplus-performance-booster' ),
+			),
 		);
 
 		$flagged_plugins = array();
@@ -1641,21 +1959,17 @@ class BEPLUSPB_Admin {
 
 		// ---- Server environment ----
 		// phpcs:disable WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-		$server_soft    = isset( $_SERVER['SERVER_SOFTWARE'] ) ? sanitize_text_field( wp_unslash( $_SERVER['SERVER_SOFTWARE'] ) ) : 'N/A';
-		$doc_root       = isset( $_SERVER['DOCUMENT_ROOT'] ) ? sanitize_text_field( wp_unslash( $_SERVER['DOCUMENT_ROOT'] ) ) : 'N/A';
+		$server_soft = isset( $_SERVER['SERVER_SOFTWARE'] ) ? sanitize_text_field( wp_unslash( $_SERVER['SERVER_SOFTWARE'] ) ) : 'N/A';
+		$doc_root    = isset( $_SERVER['DOCUMENT_ROOT'] ) ? sanitize_text_field( wp_unslash( $_SERVER['DOCUMENT_ROOT'] ) ) : 'N/A';
 		// phpcs:enable
 		$server_os      = PHP_OS;
 		$max_input_vars = ini_get( 'max_input_vars' );
 		$has_curl       = function_exists( 'curl_version' );
 		$openssl_ver    = defined( 'OPENSSL_VERSION_TEXT' ) ? OPENSSL_VERSION_TEXT : 'N/A';
 
-
 		// ---- Plugin info ----
 		$opts      = bepluspb_get_options();
 		$cache_url = BEPLUSPB_Minify::cache_url();
-
-
-
 
 		// =========================================================================
 		// Output HTML
@@ -1750,10 +2064,11 @@ class BEPLUSPB_Admin {
 
 						<?php if ( ! empty( $flagged_plugins ) ) : ?>
 						<div class="bepluspb-plugins-flagged">
-							<?php foreach ( $flagged_plugins as $slug => $data ) :
+							<?php
+							foreach ( $flagged_plugins as $slug => $data ) :
 								$c_type = $data['type'];
 								$c_icon = 'warn' === $c_type ? '⚠️' : 'ℹ️';
-							?>
+								?>
 							<div class="bepluspb-plugin-row bepluspb-plugin-row--flagged">
 								<span class="bepluspb-plugin-info">
 									<strong><?php echo esc_html( $data['Name'] ); ?></strong>
@@ -1837,9 +2152,11 @@ class BEPLUSPB_Admin {
 					$row( __( 'JS Delay Mode', 'beplus-performance-booster' ), $delay_mode_label, $badge( ! empty( $opts['js_delay'] ) ? 'ok' : 'error', ! empty( $opts['js_delay'] ) ? $t_on : $t_off ) );
 					if ( ! empty( $opts['js_delay'] ) && isset( $opts['js_delay_mode'] ) && 'advanced' === $opts['js_delay_mode'] ) {
 						$rdelay = isset( $opts['js_delay_rdelay'] ) ? (int) $opts['js_delay_rdelay'] : 0;
-						/* translators: %d: millisecond delay value */
+						/* translators: %d: millisecond delay value. */
 						$rdelay_label = 0 === $rdelay
+							/* translators: %d: millisecond delay value. */
 							? sprintf( __( '%d ms (wait for DOMContentLoaded)', 'beplus-performance-booster' ), $rdelay )
+							/* translators: %d: millisecond delay value. */
 							: sprintf( __( '%d ms', 'beplus-performance-booster' ), $rdelay );
 						$row( __( 'JS Delay rdelay', 'beplus-performance-booster' ), $rdelay_label );
 					}
@@ -1885,19 +2202,19 @@ class BEPLUSPB_Admin {
 	 * Each item has a one-line "what" + "why/how" message and, when relevant,
 	 * a link that jumps to the right tab so the user can act immediately.
 	 *
-	 * @param array $opts            Current option values.
-	 * @param bool  $dir_writable    Whether the cache directory (or its parent) is writable.
-	 * @param bool  $dir_exists      Whether the cache directory exists.
-	 * @param bool  $ht_writable     Whether the .htaccess file (or its parent) is writable.
-	 * @param bool  $ht_exists       Whether the .htaccess file exists.
-	 * @param bool  $wc_writable     Whether wp-content is writable.
+	 * @param array  $opts            Current option values.
+	 * @param bool   $dir_writable    Whether the cache directory (or its parent) is writable.
+	 * @param bool   $dir_exists      Whether the cache directory exists.
+	 * @param bool   $ht_writable     Whether the .htaccess file (or its parent) is writable.
+	 * @param bool   $ht_exists       Whether the .htaccess file exists.
+	 * @param bool   $wc_writable     Whether wp-content is writable.
 	 * @param string $php_ver        Current PHP version string.
 	 * @param string $wp_ver         Current WordPress version string.
-	 * @param bool  $wp_debug        Whether WP_DEBUG is on.
-	 * @param bool  $is_multi        Whether this is a multisite install.
-	 * @param bool  $has_zlib        Whether the Zlib PHP extension is loaded.
-	 * @param int   $mem_bytes       PHP memory limit in bytes (-1 = unlimited).
-	 * @param array $flagged_plugins Detected potentially-conflicting active plugins.
+	 * @param bool   $wp_debug        Whether WP_DEBUG is on.
+	 * @param bool   $is_multi        Whether this is a multisite install.
+	 * @param bool   $has_zlib        Whether the Zlib PHP extension is loaded.
+	 * @param int    $mem_bytes       PHP memory limit in bytes (-1 = unlimited).
+	 * @param array  $flagged_plugins Detected potentially-conflicting active plugins.
 	 */
 	private static function render_status_recommendations(
 		$opts,
@@ -1915,7 +2232,7 @@ class BEPLUSPB_Admin {
 		$flagged_plugins
 	) {
 		$settings_url = admin_url( 'options-general.php?page=beplus-performance-booster' );
-		$tab_link = static function ( $tab, $label ) use ( $settings_url ) {
+		$tab_link     = static function ( $tab, $label ) use ( $settings_url ) {
 			return '<a href="' . esc_url( $settings_url . '#bepluspb-tab-' . $tab ) . '" class="bepluspb-rec-link">' . esc_html( $label ) . ' →</a>';
 		};
 
@@ -2123,15 +2440,25 @@ class BEPLUSPB_Admin {
 								echo wp_kses(
 									$item['detail'],
 									array(
-										'code' => array(),
-										'em'   => array(),
+										'code'   => array(),
+										'em'     => array(),
 										'strong' => array(),
 									)
 								);
 								?>
 							</p>
 							<?php if ( ! empty( $item['action'] ) ) : ?>
-								<?php echo wp_kses( $item['action'], array( 'a' => array( 'href' => array(), 'class' => array() ) ) ); ?>
+								<?php
+								echo wp_kses(
+									$item['action'],
+									array(
+										'a' => array(
+											'href'  => array(),
+											'class' => array(),
+										),
+									)
+								);
+								?>
 							<?php endif; ?>
 						</div>
 					</div>
@@ -2155,7 +2482,17 @@ class BEPLUSPB_Admin {
 								?>
 							</p>
 							<?php if ( ! empty( $item['action'] ) ) : ?>
-								<?php echo wp_kses( $item['action'], array( 'a' => array( 'href' => array(), 'class' => array() ) ) ); ?>
+								<?php
+								echo wp_kses(
+									$item['action'],
+									array(
+										'a' => array(
+											'href'  => array(),
+											'class' => array(),
+										),
+									)
+								);
+								?>
 							<?php endif; ?>
 						</div>
 					</div>
@@ -2168,7 +2505,17 @@ class BEPLUSPB_Admin {
 							<strong><?php echo esc_html( $item['title'] ); ?></strong>
 							<p><?php echo esc_html( $item['detail'] ); ?></p>
 							<?php if ( ! empty( $item['action'] ) ) : ?>
-								<?php echo wp_kses( $item['action'], array( 'a' => array( 'href' => array(), 'class' => array() ) ) ); ?>
+								<?php
+								echo wp_kses(
+									$item['action'],
+									array(
+										'a' => array(
+											'href'  => array(),
+											'class' => array(),
+										),
+									)
+								);
+								?>
 							<?php endif; ?>
 						</div>
 					</div>
@@ -2303,7 +2650,7 @@ class BEPLUSPB_Admin {
 		$server_software = isset( $_SERVER['SERVER_SOFTWARE'] )
 			? sanitize_text_field( wp_unslash( $_SERVER['SERVER_SOFTWARE'] ) )
 			: '';
-		$is_nginx = ( false !== stripos( $server_software, 'nginx' ) );
+		$is_nginx        = ( false !== stripos( $server_software, 'nginx' ) );
 		?>
 		<div class="bepluspb-card">
 			<div class="bepluspb-card-header">
@@ -2322,8 +2669,10 @@ class BEPLUSPB_Admin {
 				<div class="notice notice-info bepluspb-notice-warning inline">
 					<p><strong><?php esc_html_e( 'Nginx server detected.', 'beplus-performance-booster' ); ?></strong> <?php esc_html_e( 'The .htaccess option below has no effect on Nginx. Ask your hosting provider or server administrator to add the following block to your nginx.conf or site configuration:', 'beplus-performance-booster' ); ?></p>
 				</div>
-				<pre style="background:#f6f7f7;border:1px solid #dcdcde;padding:12px 16px;overflow-x:auto;font-size:12px;margin:12px 0;border-radius:4px;"><?php echo esc_html(
-'# Browser cache — static assets (1 year)
+				<pre style="background:#f6f7f7;border:1px solid #dcdcde;padding:12px 16px;overflow-x:auto;font-size:12px;margin:12px 0;border-radius:4px;">
+					<?php
+					echo esc_html(
+						'# Browser cache — static assets (1 year)
 location ~* \.(ico|jpg|jpeg|png|gif|webp|avif|svg|woff|woff2|ttf|otf|eot)$ {
     expires 1y;
     add_header Cache-Control "public, immutable";
@@ -2344,10 +2693,12 @@ gzip on;
 gzip_types text/plain text/css text/javascript application/javascript
            application/json image/svg+xml font/woff2;
 gzip_min_length 1024;'
-				); ?></pre>
+					);
+					?>
+				</pre>
 				<?php else : ?>
 
-				<?php if ( ! $htaccess_writable ) : ?>
+					<?php if ( ! $htaccess_writable ) : ?>
 				<div class="notice notice-warning bepluspb-notice-warning inline">
 					<p><?php esc_html_e( 'Your .htaccess file is not writable. Browser caching rules cannot be injected automatically. Set the file to 644 permissions (or ask your host) and try again, or add the rules manually.', 'beplus-performance-booster' ); ?></p>
 				</div>
@@ -2800,6 +3151,7 @@ gzip_min_length 1024;'
 	 *
 	 * @param  array  $stats           Result of BEPLUSPB_Minify::get_cache_stats().
 	 * @param  string $clear_cache_url Nonce-signed URL for the clear-cache action.
+	 * @param  string $dot_color       Hex color for the status dot in the panel header.
 	 * @return string HTML markup (output raw as WP_Admin_Bar node title).
 	 */
 	private static function build_adminbar_panel( $stats, $clear_cache_url, $dot_color = '#00a32a' ) {
@@ -2844,14 +3196,14 @@ gzip_min_length 1024;'
 
 		// ── Panel HTML ───────────────────────────────────────────────────────
 		// Structure:
-		//   .bepluspb-ab-panel
-		//     .bepluspb-ab-info          ← padded area (header + ring/stats row)
-		//       .bepluspb-ab-header      ← green dot + "CSS / JS Cache Info"
-		//       .bepluspb-ab-content     ← flex row: ring left, stats right
-		//     .bepluspb-ab-sep           ← 1px separator
-		//     a.bepluspb-ab-clear-btn    ← full-width flush dark button
+		// .bepluspb-ab-panel
+		// .bepluspb-ab-info          ← padded area (header + ring/stats row)
+		// .bepluspb-ab-header      ← green dot + "CSS / JS Cache Info"
+		// .bepluspb-ab-content     ← flex row: ring left, stats right
+		// .bepluspb-ab-sep           ← 1px separator
+		// a.bepluspb-ab-clear-btn    ← full-width flush dark button
 
-		$html  = '<div class="bepluspb-ab-panel">';
+		$html = '<div class="bepluspb-ab-panel">';
 
 		// Padded info area.
 		$html .= '<div class="bepluspb-ab-info">';
@@ -2946,7 +3298,7 @@ gzip_min_length 1024;'
 
 		$redirect = add_query_arg(
 			array(
-				'page'              => 'beplus-performance-booster',
+				'page'                   => 'beplus-performance-booster',
 				'bepluspb_quick_enabled' => $option,
 			),
 			admin_url( 'options-general.php' )
@@ -2966,7 +3318,7 @@ gzip_min_length 1024;'
 		}
 
 		$htaccess_writable = BEPLUSPB_Htaccess::is_writable();
-		$allowed = array( 'lazy_load', 'minify_css_files', 'minify_js_files', 'js_defer', 'remove_emoji', 'cache_headers' );
+		$allowed           = array( 'lazy_load', 'minify_css_files', 'minify_js_files', 'js_defer', 'remove_emoji', 'cache_headers' );
 
 		$saved = get_option( BEPLUSPB_OPTIONS_KEY, array() );
 		if ( ! is_array( $saved ) ) {
@@ -2975,7 +3327,7 @@ gzip_min_length 1024;'
 
 		foreach ( $allowed as $key ) {
 			if ( 'cache_headers' === $key && ! $htaccess_writable ) {
-				continue; // skip locked options
+				continue; // skip locked options.
 			}
 			$saved[ $key ] = 1;
 		}
@@ -3052,6 +3404,16 @@ gzip_min_length 1024;'
 
 		$count = BEPLUSPB_Minify::clear_cache();
 
+		// Also purge Cloudflare when enabled, so both cache layers stay in
+		// sync from the single existing "Clear Cache" action — no separate
+		// button needed for the common case. Failure here is silent (the
+		// dedicated "Purge Cloudflare Now" button on the Cloudflare tab
+		// surfaces errors); local cache clearing must never be blocked by
+		// an unreachable/misconfigured Cloudflare account.
+		if ( ! empty( bepluspb_get_options()['cloudflare_enabled'] ) ) {
+			BEPLUSPB_Cloudflare::purge_all();
+		}
+
 		// SEC-1: Store the result in a short-lived per-user transient instead of
 		// appending it to the redirect URL. This avoids the notice re-firing if
 		// the user bookmarks or shares the URL with the query string attached.
@@ -3090,13 +3452,15 @@ gzip_min_length 1024;'
 			<p>
 				<?php
 				printf(
-					/* translators: %d = number of deleted files */
-					esc_html( _n(
-						'Beplus Performance Booster: %d cached file cleared successfully.',
-						'Beplus Performance Booster: %d cached files cleared successfully.',
-						$count,
-						'beplus-performance-booster'
-					) ),
+					esc_html(
+						/* translators: %d = number of deleted files. */
+						_n(
+							'Beplus Performance Booster: %d cached file cleared successfully.',
+							'Beplus Performance Booster: %d cached files cleared successfully.',
+							$count,
+							'beplus-performance-booster'
+						)
+					),
 					absint( $count )
 				);
 				?>
@@ -3158,7 +3522,7 @@ gzip_min_length 1024;'
 	 * @param int     $post_id Post ID being saved.
 	 * @param WP_Post $post    Post object.
 	 */
-	public static function save_meta_box( $post_id, $post ) {
+	public static function save_meta_box( $post_id, $post ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- required by the save_post hook signature.
 		// Skip autosaves, revisions, and posts without our nonce field.
 		if ( defined( 'DOING_AUTOSAVE' ) && DOING_AUTOSAVE ) {
 			return;
@@ -3247,6 +3611,142 @@ gzip_min_length 1024;'
 		}
 
 		$result = BEPLUSPB_Object_Cache::uninstall_dropin();
+
+		if ( $result['success'] ) {
+			wp_send_json_success( $result );
+		} else {
+			wp_send_json_error( $result );
+		}
+	}
+
+	// =========================================================================
+	// Cloudflare AJAX handlers
+	// =========================================================================
+
+	/**
+	 * AJAX: Test the Cloudflare API Token and, on success, persist the
+	 * matched zone_id/zone_name into the plugin options.
+	 *
+	 * Accepts an api_token from the POST body rather than always reading
+	 * the saved option, so a user can test a new token before saving the
+	 * settings form (mirrors handle_ajax_test_oc()'s pattern of testing
+	 * unsaved connection details).
+	 */
+	public static function handle_ajax_cf_test_connection() {
+		check_ajax_referer( 'bepluspb_cf_test_connection', 'nonce' );
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( array( 'message' => __( 'Permission denied.', 'beplus-performance-booster' ) ), 403 );
+		}
+
+		$api_token = isset( $_POST['api_token'] ) ? sanitize_text_field( wp_unslash( $_POST['api_token'] ) ) : '';
+
+		$result = BEPLUSPB_Cloudflare::test_connection_and_fetch_zone( $api_token );
+
+		if ( $result['success'] ) {
+			// Persist the matched zone + token together so "Test Connection"
+			// alone is enough to configure Cloudflare, without requiring a
+			// separate full-form submit.
+			$opts                         = bepluspb_get_options();
+			$opts['cloudflare_api_token'] = $api_token;
+			$opts['cloudflare_zone_id']   = $result['zone_id'];
+			$opts['cloudflare_zone_name'] = $result['zone_name'];
+			update_option( BEPLUSPB_OPTIONS_KEY, $opts );
+
+			wp_send_json_success( $result );
+		} else {
+			wp_send_json_error( $result );
+		}
+	}
+
+	/**
+	 * AJAX: Purge the entire Cloudflare cache on demand (separate from the
+	 * automatic purge-on-clear-cache integration in handle_clear_cache()).
+	 *
+	 * Rate-limited: Cloudflare's own API enforces per-endpoint rate limits,
+	 * and an admin double-clicking (or a stuck browser tab retrying) could
+	 * trip Cloudflare's IP-level throttling. A short per-user cooldown here
+	 * is cheap insurance against that, independent of the eventual
+	 * Cloudflare-side response.
+	 */
+	public static function handle_ajax_cf_purge() {
+		check_ajax_referer( 'bepluspb_cf_purge', 'nonce' );
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( array( 'message' => __( 'Permission denied.', 'beplus-performance-booster' ) ), 403 );
+		}
+
+		$rate_limit_error = self::check_cloudflare_rate_limit( 'purge' );
+		if ( null !== $rate_limit_error ) {
+			wp_send_json_error( array( 'message' => $rate_limit_error ), 429 );
+		}
+
+		$result = BEPLUSPB_Cloudflare::purge_all();
+
+		if ( $result['success'] ) {
+			wp_send_json_success( $result );
+		} else {
+			wp_send_json_error( $result );
+		}
+	}
+
+	/**
+	 * Enforce a short per-user, per-action cooldown before hitting the
+	 * Cloudflare API. Returns null when the call is allowed, or a
+	 * user-facing error string (with seconds remaining) when still cooling
+	 * down. Shared by the purge and dev-mode AJAX handlers.
+	 *
+	 * @param string $action Short action key, e.g. 'purge' or 'devmode'.
+	 * @return string|null
+	 */
+	private static function check_cloudflare_rate_limit( $action ) {
+		$cooldown_seconds = 10;
+		$transient_key    = 'bepluspb_cf_' . $action . '_lock_' . get_current_user_id();
+
+		if ( false !== get_transient( $transient_key ) ) {
+			return sprintf(
+				/* translators: %d: seconds remaining before the action can be retried. */
+				__( 'Please wait %d seconds before trying again (Cloudflare rate limit protection).', 'beplus-performance-booster' ),
+				$cooldown_seconds
+			);
+		}
+
+		set_transient( $transient_key, 1, $cooldown_seconds );
+
+		return null;
+	}
+
+	/**
+	 * AJAX: Get, turn on, or turn off Cloudflare Development Mode.
+	 * Expects $_POST['dev_action'] to be one of 'status' | 'on' | 'off'.
+	 *
+	 * Rate-limited on 'on'/'off' only — those are the calls that mutate
+	 * the zone's setting via the Cloudflare API. A plain 'status' check is
+	 * read-only and left unthrottled so the UI can poll it freely.
+	 */
+	public static function handle_ajax_cf_devmode() {
+		check_ajax_referer( 'bepluspb_cf_devmode', 'nonce' );
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( array( 'message' => __( 'Permission denied.', 'beplus-performance-booster' ) ), 403 );
+		}
+
+		$dev_action = isset( $_POST['dev_action'] ) ? sanitize_key( wp_unslash( $_POST['dev_action'] ) ) : 'status';
+
+		if ( in_array( $dev_action, array( 'on', 'off' ), true ) ) {
+			$rate_limit_error = self::check_cloudflare_rate_limit( 'devmode' );
+			if ( null !== $rate_limit_error ) {
+				wp_send_json_error( array( 'message' => $rate_limit_error ), 429 );
+			}
+		}
+
+		if ( 'on' === $dev_action ) {
+			$result = BEPLUSPB_Cloudflare::set_development_mode( true );
+		} elseif ( 'off' === $dev_action ) {
+			$result = BEPLUSPB_Cloudflare::set_development_mode( false );
+		} else {
+			$result = BEPLUSPB_Cloudflare::get_development_mode();
+		}
 
 		if ( $result['success'] ) {
 			wp_send_json_success( $result );
