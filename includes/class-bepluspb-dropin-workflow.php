@@ -10,7 +10,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 class BEPLUSPB_Dropin_Workflow {
-	const DROPIN_BUILD_ID = 'bepluspb-1.1.12-20260930';
+	const DROPIN_BUILD_ID = 'bepluspb-1.1.13-20261014';
 	/**
 	 * Every build id this plugin has ever shipped in lib/object-cache.php.
 	 * Ownership checks on an ALREADY-INSTALLED target (uninstall, restore,
@@ -21,7 +21,7 @@ class BEPLUSPB_Dropin_Workflow {
 	 * required to match the CURRENT id exactly. Append new ids here on
 	 * future releases; never remove old ones.
 	 */
-	const KNOWN_DROPIN_BUILD_IDS = array( self::DROPIN_BUILD_ID );
+	const KNOWN_DROPIN_BUILD_IDS = array( self::DROPIN_BUILD_ID, 'bepluspb-1.1.13-20261013', 'bepluspb-1.1.13-20261008', 'bepluspb-1.1.12-20261007', 'bepluspb-1.1.12-20260930' );
 	private $content_dir;
 	private $source;
 	private $hooks;
@@ -33,6 +33,9 @@ class BEPLUSPB_Dropin_Workflow {
 	private function hook( $name, $default = true, ...$args ) {
 		return isset( $this->hooks[ $name ] ) ? call_user_func( $this->hooks[ $name ], ...$args ) : $default;
 	}
+	private function fs_rename( $from, $to ) { return isset( $this->hooks['fs_rename'] ) ? (bool) $this->hook( 'fs_rename', false, $from, $to ) : @rename( $from, $to ); }
+	private function fs_copy( $from, $to ) { return isset( $this->hooks['fs_copy'] ) ? (bool) $this->hook( 'fs_copy', false, $from, $to ) : @copy( $from, $to ); }
+	private function fs_unlink( $path ) { return isset( $this->hooks['fs_unlink'] ) ? (bool) $this->hook( 'fs_unlink', false, $path ) : @unlink( $path ); }
 	private function target() { return $this->content_dir . '/object-cache.php'; }
 	private function lock_path() { return $this->content_dir . '/.bepluspb-dropin.lock'; }
 	private function acquire_lock() {
@@ -84,10 +87,34 @@ class BEPLUSPB_Dropin_Workflow {
 		}
 		return false;
 	}
+	/**
+	 * Locate a PHP *CLI* binary. Under PHP-FPM/CGI, PHP_BINARY is the php-fpm
+	 * (or similar) binary, which does not support -l/-r the way the CLI does.
+	 *
+	 * @return string|false Path to a verified CLI binary, or false.
+	 */
+	private function php_cli() {
+		if ( isset( $this->hooks['php_cli'] ) ) { return $this->hook( 'php_cli', false ); }
+		static $cached = null;
+		if ( null !== $cached ) { return $cached; }
+		$cached = false;
+		if ( ! function_exists( 'exec' ) ) { return false; }
+		$v = PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION;
+		$cands = ( 'cli' === PHP_SAPI ) ? array( PHP_BINARY ) : array();
+		$dirs  = array_unique( array_filter( array( PHP_BINDIR, dirname( (string) PHP_BINARY ) ) ) );
+		foreach ( $dirs as $dir ) { $cands[] = $dir . '/php' . $v; $cands[] = $dir . '/php'; }
+		foreach ( $cands as $bin ) {
+			if ( ! @is_file( $bin ) || ! @is_executable( $bin ) ) { continue; }
+			$out = array(); $rc = 1; @exec( escapeshellarg( $bin ) . ' -n -v 2>&1', $out, $rc );
+			if ( 0 === $rc && false !== stripos( implode( "\n", $out ), '(cli)' ) ) { return $cached = $bin; }
+		}
+		return false;
+	}
 	private function syntax_valid( $path ) {
-		if ( ! function_exists( 'exec' ) || ! is_executable( PHP_BINARY ) ) { return false; }
+		$php = $this->php_cli();
+		if ( ! $php ) { return false; }
 		$out = array(); $rc = 1;
-		@exec( escapeshellarg( PHP_BINARY ) . ' -n -l ' . escapeshellarg( $path ) . ' 2>&1', $out, $rc );
+		@exec( escapeshellarg( $php ) . ' -n -l ' . escapeshellarg( $path ) . ' 2>&1', $out, $rc );
 		return 0 === $rc;
 	}
 	private function source_valid() {
@@ -105,6 +132,7 @@ class BEPLUSPB_Dropin_Workflow {
 		if ( file_exists( $t ) && ( ! $this->identity( $t ) || ! $this->readable( $t ) ) ) { return $this->fail( 'The existing drop-in is not a readable regular file.' ); }
 		if ( file_exists( $t ) && ! $this->hook( 'target_writable', is_writable( $t ), $t ) ) { return $this->fail( 'The existing drop-in is not writable by PHP (it may be host-managed). Ask the host to replace it manually.' ); }
 		if ( ! $this->hook( 'directory_writable', is_writable( $this->content_dir ), $this->content_dir ) ) { return $this->fail( 'The wp-content directory is not writable by PHP. Ask the host to replace the file manually.' ); }
+		if ( ! $this->php_cli() ) { return $this->fail( 'A PHP CLI binary is required to validate the drop-in but none is usable (exec disabled or no php CLI found next to PHP-FPM). Install the drop-in manually or ask the host.' ); }
 		if ( ! $this->source_valid() || ! $this->syntax_valid( $this->source ) ) { return $this->fail( 'The bundled Beplus drop-in is unreadable or invalid.' ); }
 		$need = @filesize( $this->source ) + ( @filesize( $t ) ?: 0 ) + 8192;
 		$free = @disk_free_space( $this->content_dir );
@@ -126,9 +154,27 @@ class BEPLUSPB_Dropin_Workflow {
 			if ( is_link( $d ) || ! $this->canonical_inside( $d ) ) { @rmdir( $d ); return false; }
 		}
 		@chmod( $d, 0700 );
-		return ! is_link( $d ) && $this->canonical_inside( $d );
+		if ( is_link( $d ) || ! $this->canonical_inside( $d ) ) { return false; }
+		// Backups can hold a foreign drop-in with plaintext cache credentials (Hard Rule #1 class): fail closed unless web access is denied.
+		return $this->protect_backup_dir( $d );
 	}
-	private function token() { return (string) $this->hook( 'unique_token', gmdate( 'Ymd-His' ) . '-' . bin2hex( random_bytes( 4 ) ) ); }
+	/**
+	 * Deny HTTP access to the backup directory (Apache/LiteSpeed via .htaccess, plus an index.php to stop listings).
+	 * nginx ignores .htaccess; backups also use unguessable names and 0600/0700 permissions.
+	 */
+	private function protect_backup_dir( $d ) {
+		$rules = "# Beplus Performance Booster — deny all access\n<IfModule mod_authz_core.c>\n  Require all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n  Order allow,deny\n  Deny from all\n</IfModule>\n";
+		$files = array( '.htaccess' => $rules, 'index.php' => "<?php\n// Silence is golden.\n" );
+		foreach ( $files as $name => $body ) {
+			$f = $d . '/' . $name;
+			if ( is_link( $f ) ) { return false; }
+			if ( is_file( $f ) && @file_get_contents( $f ) === $body ) { continue; }
+			if ( false === @file_put_contents( $f, $body, LOCK_EX ) ) { return false; }
+			@chmod( $f, 0644 );
+		}
+		return true;
+	}
+	private function token() { return (string) $this->hook( 'unique_token', gmdate( 'Ymd-His' ) . '-' . bin2hex( random_bytes( 16 ) ) ); }
 	private function manifest_key() {
 		$key = $this->hook( 'manifest_key', null );
 		if ( is_string( $key ) && strlen( $key ) >= 32 ) { return $key; }
@@ -195,49 +241,65 @@ class BEPLUSPB_Dropin_Workflow {
 	}
 	private function health_probe( $require_identity = true ) {
 		if ( isset( $this->hooks['health_probe'] ) ) { return (bool) $this->hook( 'health_probe', false, $this->target(), $require_identity ); }
-		if ( ! function_exists( 'exec' ) || ! is_executable( PHP_BINARY ) || ! defined( 'ABSPATH' ) ) { return false; }
+		$php = $this->php_cli();
+		if ( ! $php || ! defined( 'ABSPATH' ) ) { return false; }
 		$bootstrap = rtrim( ABSPATH, '/\\' ) . '/wp-load.php';
 		if ( ! is_file( $bootstrap ) ) { return false; }
 		$expected = $this->source_valid_path( $this->source ) ? self::DROPIN_BUILD_ID : false;
 		if ( $require_identity && ! $expected ) { return false; }
 		$identity_check = $require_identity ? '!defined("BEPLUSPB_DROPIN_BUILD_ID")||!hash_equals(' . var_export( $expected, true ) . ',BEPLUSPB_DROPIN_BUILD_ID)||' : '';
 		$code = 'require ' . var_export( $bootstrap, true ) . '; $k="bepluspb-health-".bin2hex(random_bytes(8)); $v=bin2hex(random_bytes(16)); if(' . $identity_check . '!function_exists("wp_cache_set")||!wp_cache_set($k,$v,"bepluspb-health",30)||wp_cache_get($k,"bepluspb-health")!==$v||!wp_cache_delete($k,"bepluspb-health")){exit(23);}';
-		$out = array(); $rc = 1; @exec( escapeshellarg( PHP_BINARY ) . ' -d display_errors=0 -r ' . escapeshellarg( $code ) . ' 2>&1', $out, $rc );
+		$out = array(); $rc = 1; @exec( escapeshellarg( $php ) . ' -d display_errors=0 -r ' . escapeshellarg( $code ) . ' 2>&1', $out, $rc );
 		return 0 === $rc;
 	}
-	private function activate( $tmp, $rollback, $before_hook ) {
+	private function activate( $tmp, $rollback, $before_hook, $expected_hash = null ) {
 		$t = $this->target(); $target_id = file_exists( $t ) ? $this->identity( $t ) : null;
 		if ( file_exists( $t ) && ! $target_id ) { return false; }
 		if ( ! $this->hook( $before_hook, true ) || ( $target_id && ! $this->same_identity( $t, $target_id ) ) ) { return false; }
-		if ( file_exists( $t ) && ! @rename( $t, $rollback ) ) { return false; }
-		if ( ! @rename( $tmp, $t ) ) { if ( file_exists( $rollback ) ) { @rename( $rollback, $t ); } return false; }
+		if ( file_exists( $t ) && ! $this->fs_rename( $t, $rollback ) ) { return false; }
+		if ( null !== $expected_hash && ( ! is_file( $rollback ) || ! hash_equals( $expected_hash, (string) hash_file( 'sha256', $rollback ) ) ) ) { return false; }
+		if ( ! $this->fs_rename( $tmp, $t ) ) { return false; }
 		return true;
 	}
-	private function rollback( $rollback ) {
-		$t = $this->target(); @unlink( $t );
-		return file_exists( $rollback ) && @rename( $rollback, $t );
+	private function restore_target( $rollback, $expected_hash ) {
+		$t = $this->target();
+		if ( is_file( $t ) && hash_equals( $expected_hash, (string) hash_file( 'sha256', $t ) ) ) { return true; }
+		if ( ! is_file( $rollback ) ) { return false; }
+		@unlink( $t );
+		if ( ! $this->fs_rename( $rollback, $t ) && ! $this->fs_copy( $rollback, $t ) ) { return false; }
+		return is_file( $t ) && hash_equals( $expected_hash, (string) hash_file( 'sha256', $t ) );
+	}
+	private function rollback( $rollback, $expected_hash ) {
+		return $this->restore_target( $rollback, $expected_hash );
 	}
 	public function replace() {
 		$lock = $this->acquire_lock(); if ( ! $lock ) { return $this->fail( 'Another drop-in transaction is active or the lock file is unsafe.' ); }
 		try {
 			$p = $this->preflight( 'replace' ); if ( empty( $p['success'] ) ) { return $p; }
-			$t = $this->target(); $original_id = file_exists( $t ) ? $this->identity( $t ) : null; $backup = null; $backup_hash = null; $backup_meta = null; $st = @stat( $t );
+			$t = $this->target(); $original_id = file_exists( $t ) ? $this->identity( $t ) : null; $original_hash = $original_id ? (string) hash_file( 'sha256', $t ) : null; $backup = null; $backup_hash = null; $backup_meta = null; $st = @stat( $t );
 			if ( file_exists( $t ) ) { $b = $this->backup_file( $t, 'foreign' ); if ( empty( $b['success'] ) || ! $this->same_identity( $t, $original_id ) ) { return $this->fail( 'Target changed before activation.' ); } $backup = $b['path']; $backup_hash = $b['sha256']; $backup_meta = json_decode( (string) @file_get_contents( $backup . '.json' ), true ); }
 			$source_id = $this->identity( $this->source ); $bytes = @file_get_contents( $this->source );
 			if ( false === $bytes || ! $this->same_identity( $this->source, $source_id ) ) { return $this->fail( 'Bundled source changed during replacement.' ); }
 			$tmp = $this->write_temp( $bytes, '.bepluspb-new-' );
 			if ( ! $tmp || ! $this->syntax_valid( $tmp ) || ! $this->build_id( $tmp ) || ! hash_equals( hash( 'sha256', $bytes ), (string) hash_file( 'sha256', $tmp ) ) ) { if ( $tmp ) { @unlink( $tmp ); } return $this->fail( 'Replacement validation failed.' ); }
 			$this->preserve( $tmp, $st ); $rollback = $this->content_dir . '/.bepluspb-rollback-' . bin2hex( random_bytes( 4 ) );
-			if ( ! $this->activate( $tmp, $rollback, 'before_activate' ) ) { @unlink( $tmp ); $rb = ! file_exists( $rollback ) || @rename( $rollback, $t ); return $this->fail( 'Replacement failed; rollback ' . ( $rb ? 'succeeded.' : 'failed and manual recovery is required.' ), array( 'rolled_back' => $rb ) ); }
+			if ( ! $this->activate( $tmp, $rollback, 'before_activate', $original_hash ) ) {
+				@unlink( $tmp ); $rb = null === $original_hash ? ! file_exists( $t ) : $this->restore_target( $rollback, $original_hash );
+				return $this->fail( 'Replacement failed; rollback ' . ( $rb ? 'succeeded.' : 'could not be verified; critical manual recovery is required.' ), array( 'rolled_back' => $rb, 'critical' => ! $rb, 'uncertain' => ! $rb ) );
+			}
 			$hash = hash( 'sha256', $bytes );
-			if ( ! $this->identity( $t ) || ! hash_equals( $hash, (string) hash_file( 'sha256', $t ) ) || ! $this->health_probe() ) { $rb = $this->rollback( $rollback ); return $this->fail( 'Post-activation health verification failed; rollback ' . ( $rb ? 'succeeded.' : 'failed and manual recovery is required.' ), array( 'rolled_back' => $rb ) ); }
+			if ( ! $this->identity( $t ) || ! hash_equals( $hash, (string) hash_file( 'sha256', $t ) ) || ! $this->health_probe() ) { $rb = null !== $original_hash ? $this->rollback( $rollback, $original_hash ) : ! file_exists( $t ); return $this->fail( 'Post-activation health verification failed; rollback ' . ( $rb ? 'succeeded.' : 'failed and manual recovery is required.' ), array( 'rolled_back' => $rb, 'critical' => ! $rb, 'uncertain' => ! $rb ) ); }
 			if ( $backup ) {
 				$manifest = array( 'backup' => basename( $backup ), 'sha256' => $backup_hash, 'created_at' => gmdate( 'c' ), 'metadata' => $backup_meta ); $manifest['mac'] = $this->manifest_mac( $manifest );
 				$manifest_path = $this->backup_dir() . '/restore-manifest.json'; $json = wp_json_encode( $manifest, JSON_PRETTY_PRINT );
 				$written = isset( $this->hooks['manifest_write'] ) ? $this->hook( 'manifest_write', false, $manifest_path, $json ) : $this->write_temp_manifest( $manifest_path, $json );
-				if ( ! $manifest['mac'] || ! $written ) { $rb = $this->rollback( $rollback ); return $this->fail( 'Restore manifest publication failed; rollback ' . ( $rb ? 'succeeded.' : 'failed and manual recovery is required.' ), array( 'rolled_back' => $rb ) ); }
+				if ( ! $manifest['mac'] || ! $written ) { $rb = null !== $original_hash ? $this->rollback( $rollback, $original_hash ) : ! file_exists( $t ); return $this->fail( 'Restore manifest publication failed; rollback ' . ( $rb ? 'succeeded.' : 'failed and manual recovery is required.' ), array( 'rolled_back' => $rb, 'critical' => ! $rb, 'uncertain' => ! $rb ) ); }
 			}
-			@unlink( $rollback ); $this->retain( $backup );
+			if ( is_file( $rollback ) && ( ! $this->fs_unlink( $rollback ) || file_exists( $rollback ) ) ) {
+				$rb = null !== $original_hash ? $this->rollback( $rollback, $original_hash ) : ! file_exists( $t );
+				return $this->fail( 'Rollback cleanup failed; prior state restoration ' . ( $rb ? 'succeeded.' : 'could not be verified; critical manual recovery is required.' ), array( 'rolled_back' => $rb, 'critical' => ! $rb, 'uncertain' => ! $rb ) );
+			}
+			$this->retain( $backup );
 			return array( 'success' => true, 'message' => 'The previous drop-in was backed up, Beplus was installed, and the isolated cache health probe passed.', 'backup' => $backup );
 		} finally { $this->release_lock( $lock ); }
 	}
@@ -261,9 +323,10 @@ class BEPLUSPB_Dropin_Workflow {
 		if ( ! $tmp || ! is_array( $meta ) || ! isset( $meta['mode'], $meta['mtime'] ) || ! preg_match( '/^0[0-7]{3}$/', (string) $meta['mode'] ) || ! is_numeric( $meta['mtime'] ) || ! $this->preserve( $tmp, array( 'mode' => octdec( (string) $meta['mode'] ), 'uid' => $meta['uid'] ?? null, 'gid' => $meta['gid'] ?? null, 'mtime' => (int) $meta['mtime'] ), true ) ) { if ( $tmp ) { @unlink( $tmp ); } return $this->fail( 'Authenticated backup metadata is invalid or could not be restored.' ); }
 		$rollback = $this->content_dir . '/.bepluspb-restore-rollback-' . bin2hex( random_bytes( 4 ) );
 		if ( ! $tmp || ! $this->syntax_valid( $tmp ) ) { if ( $tmp ) { @unlink( $tmp ); } return $this->fail( 'Restore validation failed before activation; the active drop-in was unchanged.', array( 'rolled_back' => true ) ); }
-		if ( ! $this->activate( $tmp, $rollback, 'before_restore_activate' ) ) { @unlink( $tmp ); return $this->fail( 'Restore activation failed; the active drop-in was unchanged or rolled back.', array( 'rolled_back' => is_file( $t ) ) ); }
-		if ( ! hash_equals( (string) $m['sha256'], (string) hash_file( 'sha256', $t ) ) || ! $this->health_probe( false ) ) { $rb = $this->rollback( $rollback ); return $this->fail( 'Restore health verification failed; rollback ' . ( $rb ? 'succeeded.' : 'failed and manual recovery is required.' ), array( 'rolled_back' => $rb ) ); }
-		@unlink( $rollback );
+		$active_hash = (string) $current['sha256'];
+		if ( ! $this->activate( $tmp, $rollback, 'before_restore_activate', $active_hash ) ) { @unlink( $tmp ); $rb = $this->restore_target( $rollback, $active_hash ); return $this->fail( 'Restore activation failed; exact active-state rollback ' . ( $rb ? 'succeeded.' : 'could not be verified; critical manual recovery is required.' ), array( 'rolled_back' => $rb, 'critical' => ! $rb, 'uncertain' => ! $rb ) ); }
+		if ( ! hash_equals( (string) $m['sha256'], (string) hash_file( 'sha256', $t ) ) || ! $this->health_probe( false ) ) { $rb = $this->rollback( $rollback, $active_hash ); return $this->fail( 'Restore health verification failed; rollback ' . ( $rb ? 'succeeded.' : 'failed and manual recovery is required.' ), array( 'rolled_back' => $rb, 'critical' => ! $rb, 'uncertain' => ! $rb ) ); }
+		if ( is_file( $rollback ) && ( ! $this->fs_unlink( $rollback ) || file_exists( $rollback ) ) ) { $rb = $this->rollback( $rollback, $active_hash ); return $this->fail( 'Rollback cleanup failed; prior active state restoration ' . ( $rb ? 'succeeded.' : 'could not be verified; critical manual recovery is required.' ), array( 'rolled_back' => $rb, 'critical' => ! $rb, 'uncertain' => ! $rb ) ); }
 		return array( 'success' => true, 'message' => 'The authenticated previous drop-in was restored and the isolated cache health probe passed.', 'current_backup' => $current['path'] );
 		} finally { $this->release_lock( $lock ); }
 	}

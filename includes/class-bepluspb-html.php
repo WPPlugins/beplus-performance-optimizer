@@ -72,8 +72,37 @@ class BEPLUSPB_HTML {
 			return;
 		}
 
+		if ( ! self::is_html_response() || BEPLUSPB_Utils::is_buffer_excluded_request() ) {
+			return;
+		}
+
 		self::$buffer_level = ob_get_level();
 		ob_start();
+	}
+
+	/**
+	 * Whether the current request renders an HTML document.
+	 *
+	 * Feeds, robots.txt, trackbacks, sitemaps and other XML responses must be
+	 * passed through untouched: collapsing whitespace or stripping comments
+	 * can alter CDATA content or break the format.
+	 *
+	 * @return bool
+	 */
+	private static function is_html_response() {
+		if ( is_feed() || is_robots() || is_trackback() ) {
+			return false;
+		}
+
+		if ( function_exists( 'wp_is_xml_request' ) && wp_is_xml_request() ) {
+			return false;
+		}
+
+		if ( get_query_var( 'sitemap' ) || get_query_var( 'sitemap-stylesheet' ) ) {
+			return false;
+		}
+
+		return true;
 	}
 
 	/**
@@ -96,20 +125,22 @@ class BEPLUSPB_HTML {
 
 		$opts = bepluspb_get_options();
 
+		// Each step is guarded: a PCRE failure keeps the previous HTML instead
+		// of blanking the page.
 		if ( $opts['html_remove_js_comments'] ) {
-			$html = self::strip_inline_js_comments( $html );
+			$html = BEPLUSPB_Utils::guard_transform( self::strip_inline_js_comments( $html ), $html );
 		}
 
 		if ( $opts['html_remove_css_comments'] ) {
-			$html = self::strip_inline_css_comments( $html );
+			$html = BEPLUSPB_Utils::guard_transform( self::strip_inline_css_comments( $html ), $html );
 		}
 
 		if ( $opts['html_remove_comments'] ) {
-			$html = self::strip_html_comments( $html );
+			$html = BEPLUSPB_Utils::guard_transform( self::strip_html_comments( $html ), $html );
 		}
 
 		if ( $opts['html_minify'] ) {
-			$html = self::minify( $html );
+			$html = BEPLUSPB_Utils::guard_transform( self::minify( $html ), $html );
 		}
 
 		// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped

@@ -16,7 +16,7 @@ defined( 'WPINC' ) || exit;
 
 /** Runtime identity used by the isolated post-install probe. */
 if ( ! defined( 'BEPLUSPB_DROPIN_BUILD_ID' ) ) {
-	define( 'BEPLUSPB_DROPIN_BUILD_ID', 'bepluspb-1.1.12-20260930' );
+	define( 'BEPLUSPB_DROPIN_BUILD_ID', 'bepluspb-1.1.13-20261014' );
 }
 
 // ---------------------------------------------------------------------------
@@ -46,12 +46,13 @@ $_bepluspb_oc_cfg = array(
 	'non_persistent_groups' => array( 'users', 'site-transient', 'comment', 'counts', 'plugins' ),
 );
 
-$_bepluspb_oc_config_file = defined( 'WP_CONTENT_DIR' ) ? WP_CONTENT_DIR . '/.bepluspb_oc.json' : '';
+$_bepluspb_oc_config_file = defined( 'WP_CONTENT_DIR' ) ? WP_CONTENT_DIR . '/.bepluspb_oc.php' : '';
+$_bepluspb_oc_guard       = "<?php exit; ?>\n";
 
 if ( $_bepluspb_oc_config_file && file_exists( $_bepluspb_oc_config_file ) ) {
 	$_bepluspb_oc_json = file_get_contents( $_bepluspb_oc_config_file ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
-	if ( $_bepluspb_oc_json ) {
-		$_bepluspb_oc_parsed = json_decode( $_bepluspb_oc_json, true );
+	if ( $_bepluspb_oc_json && 0 === strpos( $_bepluspb_oc_json, $_bepluspb_oc_guard ) ) {
+		$_bepluspb_oc_parsed = json_decode( substr( $_bepluspb_oc_json, strlen( $_bepluspb_oc_guard ) ), true );
 		if ( is_array( $_bepluspb_oc_parsed ) ) {
 			$_bepluspb_oc_cfg = array_merge( $_bepluspb_oc_cfg, $_bepluspb_oc_parsed );
 		}
@@ -141,6 +142,13 @@ if ( ! class_exists( 'WP_Object_Cache' ) ) :
 		public $cache_hits = 0;
 
 		/**
+		 * Memcached flush generation (part of every key; bumping it orphans old keys).
+		 *
+		 * @var string
+		 */
+		private $flush_gen = '0';
+
+		/**
 		 * Cache misses counter.
 		 *
 		 * @var int
@@ -157,7 +165,9 @@ if ( ! class_exists( 'WP_Object_Cache' ) ) :
 
 			$this->driver                = isset( $cfg['driver'] ) ? $cfg['driver'] : 'redis';
 			$this->blog_prefix           = is_multisite() ? (int) $blog_id . ':' : '';
-			$this->salt                  = defined( 'WP_CACHE_KEY_SALT' ) ? WP_CACHE_KEY_SALT : 'bepluspb';
+			$site_root                   = realpath( ABSPATH );
+			$site_root                   = false !== $site_root ? $site_root : ABSPATH;
+			$this->salt                  = defined( 'WP_CACHE_KEY_SALT' ) ? WP_CACHE_KEY_SALT : 'bepluspb-' . substr( hash( 'sha256', $site_root ), 0, 20 );
 			$this->global_groups         = ! empty( $cfg['global_groups'] ) ? (array) $cfg['global_groups'] : array();
 			$this->non_persistent_groups = ! empty( $cfg['non_persistent_groups'] ) ? (array) $cfg['non_persistent_groups'] : array();
 
@@ -204,12 +214,14 @@ if ( ! class_exists( 'WP_Object_Cache' ) ) :
 					if ( ! class_exists( 'Memcached' ) ) {
 						return;
 					}
-					$pid          = $persistent ? 'bepluspb' : null;
+					$pid          = $persistent ? 'bepluspb-' . substr( hash( 'sha256', $this->salt ), 0, 16 ) : null;
 					$this->client = new Memcached( $pid );
 					if ( empty( $this->client->getServerList() ) ) {
 						$this->client->addServer( $host, $port );
 					}
 					$this->connected = true;
+					$gen             = $this->client->get( $this->salt . ':__flush_gen' );
+					$this->flush_gen = $gen ? (string) $gen : '0';
 				}
 			} catch ( Exception $e ) {
 				$this->connected = false;
@@ -230,7 +242,8 @@ if ( ! class_exists( 'WP_Object_Cache' ) ) :
 		 */
 		private function _key( $key, $group ) {
 			$prefix = $this->_is_global( $group ) ? '' : $this->blog_prefix;
-			return $this->salt . ':' . $prefix . $group . ':' . $key;
+			$gen    = 'memcached' === $this->driver ? 'g' . $this->flush_gen . ':' : '';
+			return $this->salt . ':' . $gen . $prefix . $group . ':' . $key;
 		}
 
 		/**
@@ -267,10 +280,38 @@ if ( ! class_exists( 'WP_Object_Cache' ) ) :
 		 * @return bool
 		 */
 		public function add( $key, $data, $group = 'default', $expire = 0 ) {
-			if ( $this->_get_from_memory( $key, $group ) !== false ) {
+			if ( $this->_memory_has( $key, $group ) ) {
 				return false;
 			}
-			return $this->set( $key, $data, $group, $expire );
+
+			if ( ! $this->connected || $this->_is_non_persistent( $group ) ) {
+				return $this->set( $key, $data, $group, $expire );
+			}
+
+			// Atomic across PHP processes: only succeeds when the backend key is
+			// absent, so a concurrent request's newer value is never overwritten.
+			$backend_key = $this->_key( $key, $group );
+			$payload     = serialize( $data ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize
+
+			try {
+				if ( 'redis' === $this->driver ) {
+					$options = array( 'nx' );
+					if ( $expire ) {
+						$options['ex'] = (int) $expire;
+					}
+					$added = (bool) $this->client->set( $backend_key, $payload, $options );
+				} else {
+					$added = (bool) $this->client->add( $backend_key, $payload, $expire );
+				}
+			} catch ( Exception $e ) {
+				$this->_store_in_memory( $key, $data, $group );
+				return true; // Backend unavailable: in-memory add succeeded, as in set().
+			}
+
+			if ( $added ) {
+				$this->_store_in_memory( $key, $data, $group );
+			}
+			return $added;
 		}
 
 		/**
@@ -316,13 +357,10 @@ if ( ! class_exists( 'WP_Object_Cache' ) ) :
 		 * @return mixed|false Data on success, false on failure.
 		 */
 		public function get( $key, $group = 'default', $force = false, &$found = null ) {
-			if ( ! $force ) {
-				$from_memory = $this->_get_from_memory( $key, $group );
-				if ( false !== $from_memory ) {
-					++$this->cache_hits;
-					$found = true;
-					return $from_memory;
-				}
+			if ( ! $force && $this->_memory_has( $key, $group ) ) {
+				++$this->cache_hits;
+				$found = true;
+				return $this->_get_from_memory( $key, $group );
 			}
 
 			if ( ! $this->connected || $this->_is_non_persistent( $group ) ) {
@@ -398,23 +436,11 @@ if ( ! class_exists( 'WP_Object_Cache' ) ) :
 		 * @return int|false
 		 */
 		public function incr( $key, $offset = 1, $group = 'default' ) {
-			if ( ! $this->connected || $this->_is_non_persistent( $group ) ) {
-				return false;
-			}
-			try {
-				$backend_key = $this->_key( $key, $group );
-				if ( 'redis' === $this->driver ) {
-					return $this->client->incrBy( $backend_key, $offset );
-				} else {
-					return $this->client->increment( $backend_key, $offset );
-				}
-			} catch ( Exception $e ) {
-				return false;
-			}
+			return $this->_adjust( $key, (int) $offset, $group );
 		}
 
 		/**
-		 * Decrements a numeric item's value.
+		 * Decrements a numeric item's value (never below zero).
 		 *
 		 * @param  string $key    Cache key.
 		 * @param  int    $offset Decrement amount.
@@ -422,16 +448,301 @@ if ( ! class_exists( 'WP_Object_Cache' ) ) :
 		 * @return int|false
 		 */
 		public function decr( $key, $offset = 1, $group = 'default' ) {
-			if ( ! $this->connected || $this->_is_non_persistent( $group ) ) {
+			return $this->_adjust( $key, 0 - (int) $offset, $group );
+		}
+
+		/**
+		 * Shared incr/decr implementation.
+		 *
+		 * Values are stored serialized, so the backend's native INCRBY cannot be
+		 * used (it rejects "i:5;" and would create a raw, unreadable key when
+		 * the item is missing). Read-modify-write instead, keeping the remaining
+		 * TTL on Redis, and keep the in-memory copy in sync.
+		 *
+		 * @param  string $key    Cache key.
+		 * @param  int    $delta  Signed amount.
+		 * @param  string $group  Cache group.
+		 * @return int|false False when the item does not exist or is not numeric.
+		 */
+		private function _adjust( $key, $delta, $group ) {
+			$persistent = $this->connected && ! $this->_is_non_persistent( $group );
+			$value      = $persistent ? $this->get( $key, $group, true, $found ) : $this->get( $key, $group, false, $found );
+			if ( ! $found || ! is_numeric( $value ) ) {
 				return false;
 			}
-			try {
-				$backend_key = $this->_key( $key, $group );
-				if ( 'redis' === $this->driver ) {
-					return $this->client->decrBy( $backend_key, $offset );
-				} else {
-					return $this->client->decrement( $backend_key, $offset );
+
+			$value  = max( 0, (int) $value + $delta );
+			$expire = 0;
+			if ( $persistent && 'redis' === $this->driver ) {
+				try {
+					$ttl    = $this->client->ttl( $this->_key( $key, $group ) );
+					$expire = is_int( $ttl ) && $ttl > 0 ? $ttl : 0;
+				} catch ( Exception $e ) {
+					$expire = 0;
 				}
+			}
+			$this->set( $key, $value, $group, $expire );
+			return $value;
+		}
+
+		/**
+		 * Retrieves several items in one backend round trip (MGET / getMulti).
+		 *
+		 * @param  array  $keys  Cache keys.
+		 * @param  string $group Cache group.
+		 * @param  bool   $force Skip the local copy and re-read from the backend.
+		 * @return array key => value (false for misses).
+		 */
+		public function get_multiple( $keys, $group = 'default', $force = false ) {
+			$values  = array();
+			$missing = array();
+
+			foreach ( $keys as $key ) {
+				if ( ! $force && $this->_memory_has( $key, $group ) ) {
+					++$this->cache_hits;
+					$values[ $key ] = $this->_get_from_memory( $key, $group );
+					continue;
+				}
+				$values[ $key ] = false;
+				$missing[]      = $key;
+			}
+
+			if ( ! $missing ) {
+				return $values;
+			}
+
+			if ( ! $this->connected || $this->_is_non_persistent( $group ) ) {
+				$this->cache_misses += count( $missing );
+				return $values;
+			}
+
+			try {
+				$backend_keys = array();
+				foreach ( $missing as $key ) {
+					$backend_keys[] = $this->_key( $key, $group );
+				}
+
+				if ( 'redis' === $this->driver ) {
+					$raws = $this->client->mGet( $backend_keys );
+					$raws = is_array( $raws ) ? array_values( $raws ) : array();
+				} else {
+					$found = $this->client->getMulti( $backend_keys );
+					$raws  = array();
+					foreach ( $backend_keys as $i => $backend_key ) {
+						$raws[ $i ] = is_array( $found ) && isset( $found[ $backend_key ] ) ? $found[ $backend_key ] : false;
+					}
+				}
+
+				foreach ( $missing as $i => $key ) {
+					$raw = isset( $raws[ $i ] ) ? $raws[ $i ] : false;
+					if ( false === $raw || null === $raw ) {
+						++$this->cache_misses;
+						continue;
+					}
+					// Same object-injection restriction as get() — see the note there.
+					$data = unserialize( $raw, array( 'allowed_classes' => false ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize
+					$this->_store_in_memory( $key, $data, $group );
+					++$this->cache_hits;
+					$values[ $key ] = $data;
+				}
+			} catch ( Exception $e ) {
+				$this->cache_misses += count( $missing );
+			}
+
+			return $values;
+		}
+
+		/**
+		 * Sets several items; Redis writes are pipelined into one round trip.
+		 *
+		 * @param  array  $data   key => value.
+		 * @param  string $group  Cache group.
+		 * @param  int    $expire Expiry in seconds (0 = none).
+		 * @return array key => bool.
+		 */
+		public function set_multiple( $data, $group = 'default', $expire = 0 ) {
+			if ( ! $this->connected || $this->_is_non_persistent( $group ) || 'redis' !== $this->driver ) {
+				$results = array();
+				foreach ( $data as $key => $value ) {
+					$results[ $key ] = $this->set( $key, $value, $group, $expire );
+				}
+				return $results;
+			}
+
+			$results = array();
+			try {
+				$pipe = $this->client->pipeline();
+				foreach ( $data as $key => $value ) {
+					$this->_store_in_memory( $key, $value, $group );
+					$payload = serialize( $value ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize
+					if ( $expire ) {
+						$pipe->setEx( $this->_key( $key, $group ), $expire, $payload );
+					} else {
+						$pipe->set( $this->_key( $key, $group ), $payload );
+					}
+				}
+				$replies = $pipe->exec();
+				$i       = 0;
+				foreach ( $data as $key => $value ) {
+					$results[ $key ] = ! is_array( $replies ) || ! empty( $replies[ $i ] );
+					++$i;
+				}
+			} catch ( Exception $e ) {
+				$this->_leave_pipeline();
+				foreach ( $data as $key => $value ) {
+					$this->_store_in_memory( $key, $value, $group );
+					$results[ $key ] = true; // In-memory copy succeeded, as in set().
+				}
+			}
+
+			return $results;
+		}
+
+		/**
+		 * Adds several items that don't already exist.
+		 *
+		 * @param  array  $data   key => value.
+		 * @param  string $group  Cache group.
+		 * @param  int    $expire Expiry in seconds (0 = none).
+		 * @return array key => bool.
+		 */
+		public function add_multiple( $data, $group = 'default', $expire = 0 ) {
+			$results = array();
+			foreach ( $data as $key => $value ) {
+				$results[ $key ] = $this->add( $key, $value, $group, $expire );
+			}
+			return $results;
+		}
+
+		/**
+		 * Deletes several items; Redis deletes are pipelined into one round trip.
+		 *
+		 * @param  array  $keys  Cache keys.
+		 * @param  string $group Cache group.
+		 * @return array key => bool.
+		 */
+		public function delete_multiple( $keys, $group = 'default' ) {
+			$results = array();
+
+			if ( ! $this->connected || $this->_is_non_persistent( $group ) ) {
+				foreach ( $keys as $key ) {
+					$this->_delete_from_memory( $key, $group );
+					$results[ $key ] = true;
+				}
+				return $results;
+			}
+
+			try {
+				if ( 'redis' === $this->driver ) {
+					$pipe = $this->client->pipeline();
+					foreach ( $keys as $key ) {
+						$this->_delete_from_memory( $key, $group );
+						$pipe->del( $this->_key( $key, $group ) );
+					}
+					$replies = $pipe->exec();
+					$i       = 0;
+					foreach ( $keys as $key ) {
+						$results[ $key ] = ! is_array( $replies ) || ! empty( $replies[ $i ] );
+						++$i;
+					}
+				} else {
+					$backend_keys = array();
+					foreach ( $keys as $key ) {
+						$this->_delete_from_memory( $key, $group );
+						$backend_keys[ $key ] = $this->_key( $key, $group );
+					}
+					$replies = $this->client->deleteMulti( array_values( $backend_keys ) );
+					foreach ( $backend_keys as $key => $backend_key ) {
+						$results[ $key ] = is_array( $replies ) && isset( $replies[ $backend_key ] ) && true === $replies[ $backend_key ];
+					}
+				}
+			} catch ( Exception $e ) {
+				$this->_leave_pipeline();
+				foreach ( $keys as $key ) {
+					$results[ $key ] = false;
+				}
+			}
+
+			return $results;
+		}
+
+		/**
+		 * Abandon a half-built Redis pipeline so a persistent connection is not
+		 * left in pipeline mode for the next request.
+		 */
+		private function _leave_pipeline() {
+			if ( 'redis' !== $this->driver || ! $this->client ) {
+				return;
+			}
+			try {
+				$this->client->discard();
+			} catch ( Exception $e ) {
+				$this->connected = false; // Unrecoverable: fall back to in-memory only.
+			}
+		}
+
+		/**
+		 * Whether a cache API feature is available with the current backend.
+		 *
+		 * @param  string $feature Feature name.
+		 * @return bool
+		 */
+		public function supports( $feature ) {
+			switch ( $feature ) {
+				case 'add_multiple':
+				case 'set_multiple':
+				case 'get_multiple':
+				case 'delete_multiple':
+				case 'flush_runtime':
+					return true;
+				case 'flush_group':
+					return 'redis' === $this->driver;
+				default:
+					return false;
+			}
+		}
+
+		/**
+		 * Clears only the per-request in-memory copy; the backend is untouched.
+		 *
+		 * @return bool
+		 */
+		public function flush_runtime() {
+			$this->cache = array();
+			return true;
+		}
+
+		/**
+		 * Flushes one group. Redis only (SCAN of this site's keys in the group);
+		 * Memcached cannot enumerate keys, so it reports false.
+		 *
+		 * @param  string $group Cache group.
+		 * @return bool
+		 */
+		public function flush_group( $group ) {
+			unset( $this->cache[ $group ] );
+
+			if ( ! $this->connected || $this->_is_non_persistent( $group ) ) {
+				return true;
+			}
+			if ( 'redis' !== $this->driver ) {
+				return false;
+			}
+
+			try {
+				$pattern = preg_replace( '/([\\\\*?\\[\\]])/', '\\\\$1', $this->_key( '', $group ) ) . '*';
+				$it      = null;
+				do {
+					$keys = $this->client->scan( $it, $pattern, 500 );
+					if ( is_array( $keys ) && $keys ) {
+						if ( method_exists( $this->client, 'unlink' ) ) {
+							$this->client->unlink( $keys );
+						} else {
+							$this->client->del( $keys );
+						}
+					}
+				} while ( $it > 0 );
+				return true;
 			} catch ( Exception $e ) {
 				return false;
 			}
@@ -449,12 +760,34 @@ if ( ! class_exists( 'WP_Object_Cache' ) ) :
 				return true;
 			}
 
+			// Scope the flush to THIS site's key namespace so other sites/apps sharing the
+			// backend are untouched (core calls wp_cache_flush() on theme switch, imports, etc.).
 			try {
 				if ( 'redis' === $this->driver ) {
-					return (bool) $this->client->flushDB();
-				} else {
-					return (bool) $this->client->flush();
+					$pattern = preg_replace( '/([\\\\*?\\[\\]])/', '\\\\$1', $this->salt ) . ':*';
+					$it      = null;
+					do {
+						$keys = $this->client->scan( $it, $pattern, 500 );
+						if ( is_array( $keys ) && $keys ) {
+							if ( method_exists( $this->client, 'unlink' ) ) {
+								$this->client->unlink( $keys );
+							} else {
+								$this->client->del( $keys );
+							}
+						}
+					} while ( $it > 0 );
+					return true;
 				}
+				$gk = $this->salt . ':__flush_gen';
+				$n  = $this->client->increment( $gk );
+				if ( false === $n ) {
+					$n = $this->client->add( $gk, 1 ) ? 1 : $this->client->increment( $gk );
+				}
+				if ( false === $n ) {
+					return false;
+				}
+				$this->flush_gen = (string) $n;
+				return true;
 			} catch ( Exception $e ) {
 				return false;
 			}
@@ -536,6 +869,17 @@ if ( ! class_exists( 'WP_Object_Cache' ) ) :
 		}
 
 		/**
+		 * Whether the local in-memory cache holds $key (including false/null values).
+		 *
+		 * @param  string $key   Cache key.
+		 * @param  string $group Group.
+		 * @return bool
+		 */
+		private function _memory_has( $key, $group ) {
+			return isset( $this->cache[ $group ] ) && array_key_exists( $key, $this->cache[ $group ] );
+		}
+
+		/**
 		 * Retrieve value from local in-memory cache.
 		 *
 		 * @param  string $key   Cache key.
@@ -543,7 +887,7 @@ if ( ! class_exists( 'WP_Object_Cache' ) ) :
 		 * @return mixed|false
 		 */
 		private function _get_from_memory( $key, $group ) {
-			if ( isset( $this->cache[ $group ][ $key ] ) ) {
+			if ( $this->_memory_has( $key, $group ) ) {
 				$val = $this->cache[ $group ][ $key ];
 				return is_object( $val ) ? clone $val : $val;
 			}
@@ -680,6 +1024,89 @@ function wp_cache_decr( $key, $offset = 1, $group = '' ) {
 function wp_cache_flush() {
 	global $wp_object_cache;
 	return $wp_object_cache->flush();
+}
+
+/**
+ * Retrieve several cache items at once.
+ *
+ * @param array  $keys  Cache keys.
+ * @param string $group Cache group.
+ * @param bool   $force Whether to bypass the local copy.
+ * @return array
+ */
+function wp_cache_get_multiple( $keys, $group = '', $force = false ) {
+	global $wp_object_cache;
+	return $wp_object_cache->get_multiple( $keys, $group ? $group : 'default', $force );
+}
+
+/**
+ * Save several cache items at once.
+ *
+ * @param array  $data   key => value.
+ * @param string $group  Cache group.
+ * @param int    $expire Expire time in seconds.
+ * @return array
+ */
+function wp_cache_set_multiple( $data, $group = '', $expire = 0 ) {
+	global $wp_object_cache;
+	return $wp_object_cache->set_multiple( $data, $group ? $group : 'default', (int) $expire );
+}
+
+/**
+ * Add several cache items at once.
+ *
+ * @param array  $data   key => value.
+ * @param string $group  Cache group.
+ * @param int    $expire Expire time in seconds.
+ * @return array
+ */
+function wp_cache_add_multiple( $data, $group = '', $expire = 0 ) {
+	global $wp_object_cache;
+	return $wp_object_cache->add_multiple( $data, $group ? $group : 'default', (int) $expire );
+}
+
+/**
+ * Delete several cache items at once.
+ *
+ * @param array  $keys  Cache keys.
+ * @param string $group Cache group.
+ * @return array
+ */
+function wp_cache_delete_multiple( $keys, $group = '' ) {
+	global $wp_object_cache;
+	return $wp_object_cache->delete_multiple( $keys, $group ? $group : 'default' );
+}
+
+/**
+ * Clear the per-request in-memory cache only.
+ *
+ * @return bool
+ */
+function wp_cache_flush_runtime() {
+	global $wp_object_cache;
+	return $wp_object_cache->flush_runtime();
+}
+
+/**
+ * Remove all items in one cache group.
+ *
+ * @param string $group Cache group.
+ * @return bool
+ */
+function wp_cache_flush_group( $group ) {
+	global $wp_object_cache;
+	return $wp_object_cache->flush_group( $group );
+}
+
+/**
+ * Whether this cache implementation supports a feature.
+ *
+ * @param string $feature Feature name.
+ * @return bool
+ */
+function wp_cache_supports( $feature ) {
+	global $wp_object_cache;
+	return $wp_object_cache->supports( $feature );
 }
 
 /**
