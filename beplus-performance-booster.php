@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Beplus Performance Booster
  * Description: Smart caching, JS/CSS minification, lazy loading, and site cleanup in one lightweight plugin — frontend performance without touching the admin.
- * Version: 1.1.13
+ * Version: 1.1.14
  * Author:      Minh BePlus
  * Author URI:  https://beplusthemes.com/
  * License:     GPLv2 or later
@@ -24,7 +24,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 // CONSTANTS
 // ---------------------------------------------------------------------------
 
-define( 'BEPLUSPB_VERSION', '1.1.13' );
+define( 'BEPLUSPB_VERSION', '1.1.14' );
 define( 'BEPLUSPB_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'BEPLUSPB_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 define( 'BEPLUSPB_OPTIONS_KEY', 'bepluspb_settings' );
@@ -121,10 +121,18 @@ function bepluspb_default_options() {
 
 		// --- Cache Exclusions ---
 		'cache_exclude_pages'                => "/checkout/\n/my-account/\n/cart/",
-		'cache_for_logged_in'                => 0,   // Serve cached CSS/JS to logged-in users (default: off).
 
 		// --- Master Cache Switch ---
 		'cache_enabled'                      => 0,
+
+		// --- Page Cache (static HTML for anonymous visitors) ---
+		'page_cache_enabled'                 => 0,   // Needs the master cache toggle too. Off by default.
+		'page_cache_ttl'                     => 10,  // Hours. Keep under 12 so WordPress nonces in cached forms stay valid.
+		'page_cache_exclude_cookies'         => '',  // Extra cookie-name prefixes that bypass the page cache (newline-separated).
+		'page_cache_mobile'                  => 'auto', // 'auto' | 'separate' | 'same' | 'bypass': how mobile devices (wp_is_mobile()) are cached.
+		'page_cache_vary_cookies'            => '',  // Cookie names whose value gets its own cached copy (language/currency), newline-separated.
+		'page_cache_purge_options'           => '',  // Extra option names ("prefix*" allowed) whose change clears the page cache, newline-separated.
+		'page_cache_purge_scope'             => 'auto', // 'auto' | 'related' | 'all': what editing a published post purges.
 
 		// --- Predictive Navigation (WordPress 6.8+ native Speculation Rules) ---
 		'predictive_navigation_enabled'      => 0,
@@ -235,6 +243,15 @@ require_once BEPLUSPB_PLUGIN_DIR . 'includes/class-bepluspb-ucss.php';
 require_once BEPLUSPB_PLUGIN_DIR . 'includes/class-bepluspb-cdn.php';
 require_once BEPLUSPB_PLUGIN_DIR . 'includes/class-bepluspb-cloudflare.php';
 require_once BEPLUSPB_PLUGIN_DIR . 'includes/class-bepluspb-predictive-navigation.php';
+require_once BEPLUSPB_PLUGIN_DIR . 'includes/class-bepluspb-page-cache.php';
+
+// Settings-change sync, GC cron and self-repair must exist whether or not the cache is on.
+BEPLUSPB_Page_Cache::register_core_hooks();
+
+// Fallback path: when advanced-cache.php is not active (WP_CACHE off, or another
+// plugin owns the drop-in) serve a stored page right now — before the theme and
+// the main query load. A no-op whenever the drop-in already had its chance.
+BEPLUSPB_Page_Cache::maybe_serve_fallback();
 
 // ---------------------------------------------------------------------------
 // ACTIVATION / DEACTIVATION HOOKS
@@ -253,6 +270,10 @@ register_activation_hook(
 		if ( $opts['cache_headers'] ) {
 			BEPLUSPB_Htaccess::add_rules();
 		}
+		// Deactivation removes the page-cache stub and config; restore them on re-activation.
+		if ( BEPLUSPB_Page_Cache::is_enabled( $opts ) ) {
+			BEPLUSPB_Page_Cache::sync( $opts );
+		}
 	}
 );
 
@@ -260,6 +281,7 @@ register_deactivation_hook(
 	__FILE__,
 	function () {
 		BEPLUSPB_Htaccess::remove_rules();
+		BEPLUSPB_Page_Cache::shutdown();
 	}
 );
 
@@ -311,7 +333,9 @@ function bepluspb_register_invalidation_hooks() {
 		return;
 	}
 	BEPLUSPB_UCSS::register_invalidation_hooks( $opts );
+	BEPLUSPB_Page_Cache::register_invalidation_hooks( $opts );
 }
+add_action( 'plugins_loaded', 'bepluspb_register_invalidation_hooks', 20 );
 
 /**
  * Initialise all front-end modules on the 'wp' action.
@@ -332,17 +356,19 @@ function bepluspb_boot_frontend() {
 		return;
 	}
 
-	BEPLUSPB_Minify::init( $opts );
+	// The Page Cache never stores a logged-in visitor's page, so it can be set up first.
+	BEPLUSPB_Page_Cache::init( $opts );
 
-	// Administrators see the untouched page so they can edit and debug it.
-	// Previously only the CSS/HTML/CDN steps honoured this while JS defer/delay
-	// still ran, so an admin's view matched neither visitors nor the raw site.
+	// Administrators see the untouched page so they can edit and debug it: no minified
+	// CSS/JS, no defer/delay, no HTML/CDN rewriting. Every other logged-in user (members,
+	// customers, editors) is optimised exactly like a visitor, since the files are static.
 	// Return true from this filter to preview exactly what visitors get.
 	$optimize_admins = (bool) apply_filters( 'bepluspb_optimize_for_admins', false ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- prefixed.
 	if ( ! $optimize_admins && is_user_logged_in() && current_user_can( 'manage_options' ) ) {
 		return;
 	}
 
+	BEPLUSPB_Minify::init( $opts );
 	BEPLUSPB_JS::init( $opts );
 
 	BEPLUSPB_Cleanup::init( $opts );

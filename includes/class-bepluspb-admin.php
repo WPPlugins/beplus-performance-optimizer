@@ -98,6 +98,7 @@ class BEPLUSPB_Admin {
 		// Admin notices for cache clears and unavailable configured backends.
 		add_action( 'admin_notices', array( __CLASS__, 'maybe_show_cleared_notice' ) );
 		add_action( 'admin_notices', array( __CLASS__, 'maybe_show_object_cache_warning' ) );
+		add_action( 'wp_footer', array( __CLASS__, 'maybe_show_cleared_toast' ) );
 	}
 
 	// =========================================================================
@@ -121,6 +122,11 @@ class BEPLUSPB_Admin {
 			array(),
 			BEPLUSPB_VERSION
 		);
+
+		// Admin bar purge confirmation on every other admin screen (the settings page's admin.js covers itself).
+		if ( 'settings_page_beplus-performance-booster' !== $hook_suffix ) {
+			self::enqueue_adminbar_script();
+		}
 
 		// CQ-3: Tab-switching logic lives in an external file so it can be
 		// cached by the browser and linted/tested independently.
@@ -169,6 +175,12 @@ class BEPLUSPB_Admin {
 			array(),
 			BEPLUSPB_VERSION
 		);
+		self::enqueue_adminbar_script();
+	}
+
+	/** Confirmation dialog for the admin bar purge forms (needs the admin bar to be showing). */
+	private static function enqueue_adminbar_script() {
+		wp_enqueue_script( 'bepluspb-adminbar-js', BEPLUSPB_PLUGIN_URL . 'assets/js/adminbar.js', array(), BEPLUSPB_VERSION, true );
 	}
 
 	// =========================================================================
@@ -239,8 +251,8 @@ class BEPLUSPB_Admin {
 			// File minification.
 			'minify_css_files',
 			'minify_js_files',
-			// Cache exclusions.
-			'cache_for_logged_in',
+			// Page cache.
+			'page_cache_enabled',
 			// CDN.
 			'cdn_enabled',
 			'cdn_webp_avif',
@@ -301,6 +313,13 @@ class BEPLUSPB_Admin {
 		$sanitized['font_preload'] = isset( $input['font_preload'] )
 			? sanitize_textarea_field( wp_unslash( $input['font_preload'] ) )
 			: '';
+
+		$sanitized['page_cache_ttl']             = BEPLUSPB_Page_Cache::sanitize_ttl_hours( $input['page_cache_ttl'] ?? 10 );
+		$sanitized['page_cache_exclude_cookies'] = BEPLUSPB_Page_Cache::sanitize_cookie_list( $input['page_cache_exclude_cookies'] ?? '' );
+		$sanitized['page_cache_vary_cookies']    = BEPLUSPB_Page_Cache::sanitize_cookie_list( $input['page_cache_vary_cookies'] ?? '' );
+		$sanitized['page_cache_purge_options']   = BEPLUSPB_Page_Cache::sanitize_option_names( $input['page_cache_purge_options'] ?? '' );
+		$sanitized['page_cache_mobile']          = BEPLUSPB_Page_Cache::sanitize_choice( $input['page_cache_mobile'] ?? '', BEPLUSPB_Page_Cache::MOBILE_MODES, 'auto' );
+		$sanitized['page_cache_purge_scope']     = BEPLUSPB_Page_Cache::sanitize_choice( $input['page_cache_purge_scope'] ?? '', array( 'auto', 'related', 'all' ), 'auto' );
 
 		$sanitized['cache_exclude_pages'] = isset( $input['cache_exclude_pages'] )
 			? sanitize_textarea_field( $input['cache_exclude_pages'] )
@@ -480,6 +499,7 @@ class BEPLUSPB_Admin {
 				<?php settings_fields( 'bepluspb_settings_group' ); ?>
 
 				<div id="bepluspb-tab-cache_files" class="bepluspb-tab-panel" role="tabpanel">
+					<?php self::render_section_page_cache( $opts ); ?>
 					<?php self::render_section_cache_files( $opts, $cache_dir_writable ); ?>
 				</div>
 
