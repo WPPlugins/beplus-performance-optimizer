@@ -3,7 +3,7 @@ Contributors: bearsthemes, minhphamit
 Tags: performance, lazy load, cache, minify, optimization
 Requires at least: 5.0
 Tested up to: 7.1.1
-Stable tag: 1.1.14
+Stable tag: 1.2.0
 Requires PHP: 8.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -465,12 +465,20 @@ This plugin is developed and maintained by BePlus, a WordPress and Shopify devel
 
 == Screenshots ==
 
-1. **Dashboard tab** — Master cache toggle, one-click recommended-settings panel, and cache statistics.
-2. **Cache Files tab** — CSS and JS file minification options with cache-exclusion controls.
-3. **Status tab** — Live system status report covering PHP, WordPress, server environment, and plugin settings.
-4. **Admin bar panel** — Cache size and file count, colour-coded status dot, one-click Clear Cache button.
+1. **Dashboard tab** — Cache stats, master cache toggle, and the one-click recommended-settings panel.
+2. **Cache Files tab (Page Cache)** — Full-page caching controls: lifespan, bypass cookies, mobile handling, and per-visitor exclusions.
+3. **Status tab** — Live system status report covering PHP, WordPress, server environment, and actionable recommendations.
+4. **Cloudflare tab** — API token setup, one-click cache purge, and Development Mode toggle without leaving wp-admin.
+5. **Cleanup tab** — Remove unused assets (emoji scripts, oEmbed, Gutenberg CSS) and HTML output optimization.
+6. **Advanced tab** — Font preload hints and a custom CDN (pull-zone) URL rewriter for static assets.
+7. **Predictive Navigation tab** — Core speculation-rules integration with Safe/Balanced/Fast modes and path exclusions.
+8. **Object Cache tab** — Redis/Memcached connection settings, persistent connections, and global cache groups.
 
 == Changelog ==
+
+= 1.2.0 =
+* New: optional Page Cache Preload (off by default, Cache Files tab → Page Cache). After the cache is cleared, WordPress cron visits your home page and up to 500 recently updated public pages in the background, a few at a time, so the first visitors get fast cached pages. Only your own site is contacted; it stops by itself if requests fail, runs at most once every 10 minutes, and rebuilds expired pages automatically.
+* Change: the Page Cache lifespan is now limited to 1–24 hours (was 72). Longer lifespans could leave forms on cached pages with expired security tokens. Higher saved values are lowered to 24.
 
 = 1.1.14 =
 * New: optional Page Cache (off by default, Cache Files tab). Visitors who are not logged in get a stored HTML copy of public pages, served before WordPress loads the theme. Automatically skipped for logged-in users, carts/checkouts, forms and personalised pages; cleared when you edit content, menus, widgets, themes or these settings. Separate mobile copies are kept only for pages that need them. "Purge ALL Cache" now empties it too.
@@ -661,6 +669,9 @@ This plugin is developed and maintained by BePlus, a WordPress and Shopify devel
 * Uninstall script cleans up all options, rules, cache files, and post meta.
 
 == Upgrade Notice ==
+
+= 1.2.0 =
+Adds optional Page Cache Preload (off by default) that rebuilds the cache in the background after it is cleared. The Page Cache lifespan is now capped at 24 hours; a higher saved value is lowered automatically.
 
 = 1.1.14 =
 Adds an optional, off-by-default Page Cache, a one-click confirmed "Purge ALL Cache" in the admin bar, and many reliability fixes (Remove Unused CSS cache, .htaccess cache headers, Delay JS, Object Cache drop-in). Administrators now see the original CSS/JS; other logged-in users get the minified files. If you use Object Cache, the drop-in is updated: reinstall or update it from the Object Cache tab.
